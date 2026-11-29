@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client'
 import { parseHTML } from 'linkedom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import Workout from './Workout.jsx'
+import { makeSideSet } from '../lib/workout-model.js'
 
 // This suite pins down the superset stepper regression: one tap on a +/- button must move the
 // value by exactly one step. The bug was a stale closure — in a superset both ExerciseBlock
@@ -161,7 +162,7 @@ describe('superset stepper — one tap moves one step', () => {
     expect(mocks.S.active.entries[0].sets[0].w).toBe(62.5)
   })
 
-  // Reps step by 1 and do not cascade, so they isolate the stepper from weight's carry-through.
+  // Reps step by 1, which isolates the stepper from the weight's own rounding to the plate grid.
   // Three taps must reach 8 (5 -> 6 -> 7 -> 8); the stale closure made every tap after the
   // first re-apply against last render's value, so the count would lag behind the taps.
   it('advances reps by exactly one per tap across repeated taps', async () => {
@@ -203,5 +204,53 @@ describe('superset stepper — one tap moves one step', () => {
     await tap(stepperButton(0, 0, 0, 'Decrease'))
 
     expect(mocks.S.active.entries[0].sets[0].w).toBe(57.5)
+  })
+})
+
+// The bug report: editing one set's weight or reps also changed the sets after it (a changed
+// weight cascaded to every following undone set). Each set is edited on its own now.
+describe('editing one set leaves the other sets alone', () => {
+  const rowsOf = idx => mocks.S.active.entries[idx].sets.map(s => [s.w, s.r])
+  // A lone exercise is not wrapped in a data-exidx block (that is a superset's), so its set rows
+  // are the only ones on the screen. Columns as stepperButton: [weight, reps].
+  const button = (setRow, col, direction) => {
+    const row = container.querySelectorAll('.setrow')[setRow]
+    expect(row).toBeTruthy()
+    return row.querySelectorAll('.stp')[col].querySelector(`button[aria-label="${direction}"]`)
+  }
+
+  it('changes only set 1 when its weight and reps are stepped', async () => {
+    await mount([exercise('press', [false, false, false])])
+
+    await tap(button(0, 0, 'Increase'))
+    await tap(button(0, 1, 'Increase'))
+
+    expect(rowsOf(0)).toEqual([[62.5, 6], [60, 5], [60, 5]])
+  })
+
+  it('changes only the set in the middle, never the ones before or after it', async () => {
+    await mount([exercise('press', [true, false, false])])
+
+    await tap(button(1, 0, 'Decrease'))
+    await tap(button(1, 1, 'Decrease'))
+
+    expect(rowsOf(0)).toEqual([[60, 5], [57.5, 4], [60, 5]])
+    expect(mocks.S.active.entries[0].sets.some(s => 'weightOrigin' in s)).toBe(false)
+  })
+
+  it('changes only one side of one per-side set', async () => {
+    const side = () => makeSideSet({ w: 20, r: 16 })
+    await mount([{ id: 'lunge', target: { mode: 'reps', reps: 16, weight: 20, side: true }, sets: [side(), side()] }])
+    const left = container.querySelectorAll('.setrow-side')[0].querySelectorAll('.setrow.side')[0]
+    const [weight, reps] = left.querySelectorAll('.stp')
+
+    await tap(weight.querySelector('button[aria-label="Increase"]'))
+    await tap(reps.querySelector('button[aria-label="Increase"]'))
+
+    const [first, second] = mocks.S.active.entries[0].sets
+    expect(first.sides.L).toMatchObject({ w: 22.5, r: 9 })
+    expect(first.sides.R).toMatchObject({ w: 20, r: 8 })
+    expect(second.sides.L).toMatchObject({ w: 20, r: 8 })
+    expect(second.sides.R).toMatchObject({ w: 20, r: 8 })
   })
 })

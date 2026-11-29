@@ -3,9 +3,9 @@
 // to identical entries, or the two paths drift apart the first time a prescription rule changes.
 // Imports both history.js and progression.js (which itself imports history.js); nothing in
 // either imports this file, so there is no cycle.
-import { buildSets, applyIntensifierPlan, modeOf } from './history.js'
+import { buildSets, applyIntensifierPlan, modeOf, setRepsOf, variedSetReps } from './history.js'
 import { isWarmupRow } from './workout-model.js'
-import { nextPrescription, applyPrescription, defaultIncrement, weightIncrement, plannedOf } from './progression.js'
+import { nextPrescription, applyPrescription, defaultIncrement, weightIncrement, plannedOf, policyFor } from './progression.js'
 import { dropGrid } from './plates.js'
 
 /**
@@ -23,23 +23,38 @@ export const startsFromLast = st => st?.startFrom === 'last'
  * exercise, and an exercise added to or swapped into a planned session all build through here,
  * so an entry cannot come out differently depending on where it was made. `routine` is the one
  * the exercise is planned in: its own history comes first (#216) and its policy applies.
- * `noProg` builds the routine's own numbers with no prescription, as an excluded routine does.
  */
-export function buildPlannedEntry(st, rawCfg, routine, { noProg = false } = {}) {
+export function buildPlannedEntry(st, rawCfg, routine) {
   const cfg = { ...rawCfg }
   delete cfg.bodyweight
   delete cfg.warmupSets
   delete cfg.repsMax
+  // Reps per set (cfg.setReps) only mean something for rep work outside double progression: a
+  // range is every set's at once, and the policy aims all of them at the same count. A list left
+  // over from before the rule (or the mode) changed is dropped here, so nothing below reads it.
+  if (modeOf(cfg) !== 'reps' || policyFor(cfg, routine, 'reps') === 'double') delete cfg.setReps
   // `plan` is kept on the entry purely so the workout can explain the number it chose.
-  const plan = noProg ? { policy: 'off', kind: 'off' } : nextPrescription(st, cfg, routine)
+  const plan = nextPrescription(st, cfg, routine)
+  // Sets planned at different reps (12/10/8) move together: a policy that decides the reps
+  // decides them for the anchor set `cfg.reps` stands for (the last one, see setRepsOf), and every
+  // other set shifts by the same amount — a plan restarting at its own target shifts by nothing.
+  // Without this one number would flatten the pyramid on the first prescription.
+  const varied = variedSetReps(cfg)
+  const shifted = varied && plan.reps != null
+    ? varied.map(r => Math.max(1, r + plan.reps - (Number(cfg.reps) || 0)))
+    : null
   // The warm-up ramp and the prescription snap to the exercise's own increment (1.25 kg
   // plates exist), not the unit default; a timed exercise's `inc` is seconds, so it keeps the
   // default for its optional load.
   const step = modeOf(cfg) === 'reps' ? weightIncrement(cfg, st.unit) : defaultIncrement(cfg.id, st.unit)
   const planReps = !startsFromLast(st)
-  const rows = applyPrescription(buildSets(st, cfg, { step, rid: routine?.id, useTarget: plan.kind === 'off', planReps }), plan, step)
+  const rows = applyPrescription(buildSets(st, cfg, { step, rid: routine?.id, useTarget: plan.kind === 'off', planReps }), shifted ? { ...plan, setReps: shifted } : plan, step)
   const sets = applyIntensifierPlan(rows, cfg, dropGrid(st, cfg))
   const target = { ...cfg }
+  // The target carries the per-set reps only when they differ, already moved with the plan, so
+  // the session is judged set by set against what each one asked for (readSession).
+  delete target.setReps
+  if (varied) target.setReps = shifted || varied
   if (plan.weight != null) target.weight = plan.weight
   if (plan.reps != null) target.reps = plan.reps
   if (plan.sec != null) target.sec = plan.sec
@@ -47,8 +62,9 @@ export function buildPlannedEntry(st, rawCfg, routine, { noProg = false } = {}) 
   // Rows that opened at last session's reps rather than the plan's ("Your last session", and no
   // policy that decided reps), so the workout card can say where the number came from. Written
   // only when true, and never saved with the finished workout.
+  const plannedReps = setRepsOf(cfg)
   const carried = !planReps && plan.kind !== 'off' && plan.reps == null && modeOf(cfg) === 'reps'
-    && rows.some(s => !isWarmupRow(s) && s.r !== cfg.reps)
+    && rows.filter(s => !isWarmupRow(s)).some((s, k) => s.r !== (plannedReps[k] > 0 ? plannedReps[k] : cfg.reps))
   // `planned` is what the routine asked for, kept apart from the target the prescription moved,
   // so the next session can tell an edited plan from a progressed one (nextPrescription).
   return { target, plan, sets, planned: plannedOf(cfg), ...(carried ? { carried: true } : {}) }
@@ -74,33 +90,23 @@ export function plannedConfigOf(entry) {
     // A plan with no range has no bottom to keep.
     else if (key === 'repsMin') delete out.repsMin
   }
+  // The per-set reps are the plan's too (stamped only when they differ); without them every set
+  // asked for `reps`, whatever today's target moved them to.
+  if (Array.isArray(planned.setReps)) out.setReps = [...planned.setReps]
+  else delete out.setReps
   return out
 }
 
-/**
- * Whether an entry is rebuilt the way an excluded routine builds its exercises: at the routine's
- * own numbers, with no prescription (buildPlannedEntry's `noProg`).
- *
- * `entry.noProg` comes from two places. A deload or rehab routine freezes it onto every exercise
- * it starts, and those are built without a prescription. An exercise's ⋯ menu sets it by hand for
- * one session, and that only stops the session from counting: its rows stay at the prescription.
- * Read as the first kind, a hand-set flag made a rebuild (Progression settings saved, a swap) drop
- * today's 102.5 to the routine's own 60, and its Undo then let those 60 count as progress. So only
- * an entry whose routine is itself kept out is built that way.
- */
-export const builtOutOfProgression = (entry, routine) => entry?.noProg === true && routine?.excludeFromProgression === true
-
-// Returns a bare array of session entries. "Excluded from progression" is per-entry now
-// (`entry.noProg`, written only when true) rather than a wrapper flag — a rehab routine merged
-// into real work must exclude only its own exercises. The merge helper (lib/session-merge.js)
-// stamps `entry.rid`, so the single-routine and combined paths share this builder unchanged; it
-// only reads the routine's id, to start each exercise from that routine's own history (#216).
+// Returns a bare array of session entries. "Excluded from progression" is per-entry
+// (`entry.noProg`, written only when true) and set only by hand during the session (an
+// exercise's ⋯ menu, or the whole workout from the header ⋮ — lib/session-noprog.js); a
+// routine never starts its exercises kept out. A routine saved by an older build may still
+// carry `excludeFromProgression` (the removed "deload routine" switch); it is ignored here.
+// The merge helper (lib/session-merge.js) stamps `entry.rid`, so the single-routine and
+// combined paths share this builder unchanged; it only reads the routine's id, to start each
+// exercise from that routine's own history (#216).
 export function buildSessionEntries(st, r) {
   // The prescription is applied as the session is built, so you walk up to the bar with the
   // right weight already on the screen instead of being told about it afterwards.
-  const noProg = r?.excludeFromProgression === true
-  return (r ? r.ex : []).map(cfg => {
-    const built = buildPlannedEntry(st, cfg, r, { noProg })
-    return { id: cfg.id, sg: cfg.sg, ...built, ...(noProg ? { noProg: true } : {}) }
-  })
+  return (r ? r.ex : []).map(cfg => ({ id: cfg.id, sg: cfg.sg, ...buildPlannedEntry(st, cfg, r) }))
 }

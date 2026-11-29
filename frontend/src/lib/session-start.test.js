@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { buildSessionEntries, plannedConfigOf, builtOutOfProgression } from './session-start.js'
+import { buildSessionEntries, buildPlannedEntry, plannedConfigOf } from './session-start.js'
 import { readSession } from './progression.js'
 import { isWarmupRow } from './workout-model.js'
 
@@ -129,19 +129,97 @@ describe('buildSessionEntries', () => {
     expect(out).toHaveLength(1)
   })
 
-  it('stamps noProg + plan.kind "off" on every entry of an excluded routine, and neither on a normal one', () => {
-    const ex = [{ id: '0025', sets: 3, reps: 5, weight: 60 }, { id: '0031', sets: 3, reps: 8, weight: 40 }]
-    const excluded = buildSessionEntries(st, { id: 'rehab', excludeFromProgression: true, ex })
-    expect(excluded.every(e => e.noProg === true)).toBe(true)
-    expect(excluded.every(e => e.plan.kind === 'off')).toBe(true)
-
-    const normal = buildSessionEntries(st, { id: 'r', prog: 'off', ex })
-    expect(normal.every(e => e.noProg === undefined)).toBe(true)
+  // The "deload routine" switch is gone. A routine saved by an older build may still carry its
+  // flag; it must not keep the session out of progression nor drop the prescription.
+  it('ignores a stale excludeFromProgression on the routine', () => {
+    const cfg = { id: '0025', sets: 2, reps: 10, weight: 40, prog: 'linear' }
+    const stale = buildSessionEntries(history([15, 15]), { id: 'r', prog: 'linear', excludeFromProgression: true, ex: [cfg] })
+    const normal = buildSessionEntries(history([15, 15]), { id: 'r', prog: 'linear', ex: [cfg] })
+    expect(stale[0].noProg).toBeUndefined()
+    expect(stale[0].plan.kind).toBe('up')
+    expect(stale).toEqual(normal)
+    expect(buildPlannedEntry(history([15, 15]), cfg, { id: 'r', prog: 'linear', excludeFromProgression: true, ex: [cfg] }))
+      .toEqual(buildPlannedEntry(history([15, 15]), cfg, { id: 'r', prog: 'linear', ex: [cfg] }))
   })
 
   it('does not stamp rid — that is the merge helper’s job', () => {
     const r = { id: 'r', prog: 'off', ex: [{ id: '0025', sets: 3, reps: 5, weight: 60 }] }
     expect(buildSessionEntries(st, r)[0].rid).toBeUndefined()
+  })
+})
+
+// A plan can give each set its own reps (cfg.setReps, saved by the config sheet with `reps` as
+// the last set's). The session opens each row at its own reps, and a policy that decides reps
+// moves the whole list together instead of flattening it into one number.
+describe('per-set reps', () => {
+  const BENCH = '0025'
+  const PUSHUP = '0662'
+  const pyramid = { id: BENCH, sets: 3, reps: 8, setReps: [12, 10, 8], setWeights: [40, 45, 50], weight: 50, prog: 'linear' }
+  const st = { unit: 'kg', workouts: [], exWeights: {}, routines: [] }
+  const work = e => e.sets.filter(s => !isWarmupRow(s))
+  // One finished session of `cfg` in routine `r`, every row done at the reps given.
+  const trained = (cfg, reps, w = cfg.weight) => {
+    const [entry] = buildSessionEntries({ unit: 'kg', workouts: [], exWeights: {}, routines: [] }, { id: 'r', prog: cfg.prog, ex: [cfg] })
+    return {
+      unit: 'kg', exWeights: {}, routines: [],
+      workouts: [{ d: '2026-01-01', routineIds: ['r'], entries: [{ ...entry, rid: 'r', sets: reps.map(r => ({ w, r, done: true })) }] }],
+    }
+  }
+
+  it('opens each row at its own reps and weight, judged set by set', () => {
+    const [entry] = buildSessionEntries(st, { id: 'r', prog: 'linear', ex: [pyramid] })
+    expect(work(entry).map(s => [s.w, s.r])).toEqual([[40, 12], [45, 10], [50, 8]])
+    expect(entry.target.setReps).toEqual([12, 10, 8])
+    expect(entry.planned).toMatchObject({ sets: 3, reps: 8, setReps: [12, 10, 8] })
+    expect(readSession({ ...entry, sets: entry.sets.map(s => ({ ...s, done: true })) }).ok).toBe(true)
+  })
+
+  it('keeps the pyramid when the weight goes up', () => {
+    const [entry] = buildSessionEntries(trained(pyramid, [12, 10, 8]), { id: 'r', prog: 'linear', ex: [pyramid] })
+    expect(entry.plan.kind).toBe('up')
+    expect(work(entry).map(s => s.r)).toEqual([12, 10, 8])
+  })
+
+  it('does not count a set that missed its own reps as a hit', () => {
+    const [entry] = buildSessionEntries(trained(pyramid, [9, 10, 8]), { id: 'r', prog: 'linear', ex: [pyramid] })
+    expect(entry.plan.kind).toBe('hold')
+  })
+
+  it('opens an edit of one set\'s reps at the new list, not at one number for every set', () => {
+    const edited = { ...pyramid, setReps: [12, 9, 8] }
+    const [entry] = buildSessionEntries(trained(pyramid, [12, 10, 8]), { id: 'r', prog: 'linear', ex: [edited] })
+    expect(entry.plan.why[0]).toBe('Plan changed — starting from your new target.')
+    expect(work(entry).map(s => s.r)).toEqual([12, 9, 8])
+    expect(entry.target.setReps).toEqual([12, 9, 8])
+  })
+
+  it('moves every set by the same amount when a policy decides the reps', () => {
+    const cfg = { id: PUSHUP, sets: 3, reps: 8, setReps: [12, 10, 8], weight: 0, prog: 'linear' }
+    const [entry] = buildSessionEntries(trained(cfg, [12, 10, 8], 0), { id: 'r', prog: 'linear', ex: [cfg] })
+    expect(entry.plan).toMatchObject({ kind: 'up', reps: 9 })
+    expect(work(entry).map(s => s.r)).toEqual([13, 11, 9])
+    expect(entry.target).toMatchObject({ reps: 9, setReps: [13, 11, 9] })
+  })
+
+  it('ignores a list under double progression, whose range is every set\'s', () => {
+    const cfg = { id: BENCH, sets: 3, reps: 12, repsMin: 8, setReps: [12, 10, 8], weight: 50, prog: 'double' }
+    const [entry] = buildSessionEntries(st, { id: 'r', prog: 'double', ex: [cfg] })
+    expect(work(entry).map(s => s.r)).toEqual([12, 12, 12])
+    expect(entry.target).not.toHaveProperty('setReps')
+    expect(entry.planned).not.toHaveProperty('setReps')
+  })
+
+  it('compares each row with its own planned reps to tell reps carried from last time', () => {
+    const [entry] = buildSessionEntries({ ...trained(pyramid, [12, 10, 8]), startFrom: 'last' }, { id: 'r', prog: 'linear', ex: [pyramid] })
+    expect(work(entry).map(s => s.r)).toEqual([12, 10, 8])
+    expect(entry.carried).toBeUndefined()
+  })
+
+  it('puts the plan\'s per-set reps back in the settings sheet, and none for a uniform plan', () => {
+    expect(plannedConfigOf({ target: { sets: 3, reps: 9, setReps: [13, 11, 9] }, planned: { sets: 3, reps: 8, setReps: [12, 10, 8] } }))
+      .toEqual({ sets: 3, reps: 8, setReps: [12, 10, 8] })
+    expect(plannedConfigOf({ target: { sets: 2, reps: 11, setReps: [11, 11] }, planned: { sets: 2, reps: 10 } }))
+      .toEqual({ sets: 2, reps: 10 })
   })
 })
 
@@ -166,26 +244,5 @@ describe('plannedConfigOf', () => {
     const target = { sets: 2, reps: 8, weight: 60 }
     expect(plannedConfigOf({ target })).toEqual(target)
     expect(plannedConfigOf({ target })).not.toBe(target)
-  })
-})
-
-// An exercise's ⋯ menu sets `noProg` by hand; a deload or rehab routine freezes it onto its
-// exercises. Only the second is rebuilt without a prescription.
-describe('builtOutOfProgression', () => {
-  const deload = { id: 'd', excludeFromProgression: true }
-  const main = { id: 'm' }
-
-  it('is an exercise of a routine kept out of progression', () => {
-    expect(builtOutOfProgression({ noProg: true, rid: 'd' }, deload)).toBe(true)
-  })
-
-  it('is not an exercise kept out by hand in a routine that counts', () => {
-    expect(builtOutOfProgression({ noProg: true, rid: 'm' }, main)).toBe(false)
-  })
-
-  it('is not an exercise with no routine, nor one that was never kept out', () => {
-    expect(builtOutOfProgression({ noProg: true }, null)).toBe(false)
-    expect(builtOutOfProgression({ rid: 'd' }, deload)).toBe(false)
-    expect(builtOutOfProgression(null, deload)).toBe(false)
   })
 })

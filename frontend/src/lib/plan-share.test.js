@@ -82,20 +82,39 @@ describe('what survives a shared plan', () => {
     expect(ex.repsMax).toBeUndefined()
   })
 
+  it('carries the reps of each set, in step with its weights', () => {
+    const ex = roundTrip({ reps: 8, setReps: [12, 10, 8], setWeights: [80, 90, 100] })
+    expect(ex.setReps).toEqual([12, 10, 8])
+    expect(ex.reps).toBe(8)
+    // An exercise saved before per-set reps has no list to send, and gets none.
+    expect('setReps' in roundTrip({})).toBe(false)
+  })
+
+  it('cleans a hand-edited per-set reps list and drops it where it means nothing', () => {
+    const bundle = ex => ({ opengym_plan: 1, name: 'x', routines: [{ id: 'r', name: 'R', ex: [ex] }], week: {}, customEx: [] })
+    // Garbage and missing entries take `reps`, and the list follows the planned sets.
+    expect(parsePlan(bundle({ id: '0025', sets: 3, reps: 6, setReps: ['12', -1] })).routines[0].ex[0].setReps).toEqual([12, 6, 6])
+    expect(parsePlan(bundle({ id: '0025', sets: 2, reps: 6, setReps: [12, 10, 8] })).routines[0].ex[0].setReps).toEqual([12, 10])
+    expect('setReps' in parsePlan(bundle({ id: '0025', mode: 'time', sets: 2, sec: 30, setReps: [12, 8] })).routines[0].ex[0]).toBe(false)
+  })
+
   it('carries a non-default Epley deload factor and omits the default', () => {
     expect(roundTrip({ deloadFactor: 0.8 }).deloadFactor).toBe(0.8)
     expect('deloadFactor' in roundTrip({ deloadFactor: 0.9 })).toBe(false)
   })
 
-  it('carries progression exclusion on a routine through export and merge', () => {
+  // The "deload routine" switch is gone: a stale flag on a routine is neither exported nor
+  // brought in from a bundle an older build wrote.
+  it('drops a stale excludeFromProgression on a routine on export and on merge', () => {
     const source = stateWith({})
     source.routines[0].excludeFromProgression = true
-    const bundle = parsePlan(buildPlanBundle(source, 'Plan'))
-    const target = { routines: [], week: {}, customEx: [] }
+    expect(buildPlanBundle(source, 'Plan').routines[0]).not.toHaveProperty('excludeFromProgression')
 
-    expect(bundle.routines[0].excludeFromProgression).toBe(true)
-    mergePlan(target, bundle)
-    expect(target.routines[0].excludeFromProgression).toBe(true)
+    const old = buildPlanBundle(stateWith({}), 'Plan')
+    old.routines[0].excludeFromProgression = true
+    const target = { routines: [], week: {}, customEx: [] }
+    mergePlan(target, parsePlan(old))
+    expect(target.routines[0]).not.toHaveProperty('excludeFromProgression')
   })
 
   // Issue #10: the rest an exercise prescribes is part of the prescription. A shared 5x5 whose

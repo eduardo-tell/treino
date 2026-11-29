@@ -16,7 +16,7 @@
 //   · fewer sets than prescribed                       → miss
 // So a session that fell apart can never advance the load as though it had succeeded.
 
-import { modeOf, repStep, rerampWarmups, isBw, isPerSide, entryExcluded, entryRoutineId } from './history.js'
+import { modeOf, repStep, rerampWarmups, isBw, isPerSide, entryExcluded, entryRoutineId, variedSetReps } from './history.js'
 import { EXIDX, isAssisted, isLoadedEq } from './exercises.js'
 import { isWarmupRow, isSideSet, syncSideAggregate, makeSideSet } from './workout-model.js'
 import { normalizeRepRange } from './rep-range.js'
@@ -219,6 +219,11 @@ export function plannedOf(cfg) {
   const out = { sets: Math.max(1, c.sets || 1) }
   if (mode === 'reps' && c.reps > 0) out.reps = c.reps
   if (mode === 'reps' && c.repsMin > 0) out.repsMin = c.repsMin
+  // Sets planned at different reps are part of the plan: changing set 2 alone is an edit. Stamped
+  // only when they differ, so a plan whose sets all ask for `reps` reads exactly as it did before
+  // per-set reps existed, and no older session reads as built from another plan.
+  const varied = mode === 'reps' && !(c.repsMin > 0 && c.repsMin < c.reps) ? variedSetReps(c) : null
+  if (varied) out.setReps = varied
   if (mode === 'time' && c.sec > 0) out.sec = c.sec
   if (c.weight != null) out.weight = c.weight
   return out
@@ -230,8 +235,8 @@ export function plannedOf(cfg) {
 // progression leads (issue #232), and from there the work is a plain pull-up or dip.
 const climbsReps = cfg => isBw(cfg) || !isLoadedEq(cfg.id) || isAssisted(cfg)
 
-const PLAN_KEYS = ['sets', 'reps', 'repsMin', 'sec']
-const samePlan = (a, b) => PLAN_KEYS.every(k => (a[k] ?? null) === (b[k] ?? null))
+const PLAN_KEYS = ['sets', 'reps', 'repsMin', 'sec', 'setReps']
+const samePlan = (a, b) => PLAN_KEYS.every(k => JSON.stringify(a[k] ?? null) === JSON.stringify(b[k] ?? null))
 /** Did the routine's sets or reps change since the session that stamped `planned`? */
 export function planChanged(planned, cfg) {
   return !!planned && !samePlan(planned, plannedOf(cfg))
@@ -284,13 +289,17 @@ export function readSession(entry, fallback) {
   }
   const goal = target.reps || 0
   const reps = sets.map(s => (s.done ? (s.r || 0) : 0))
+  // A plan with its sets at different reps (target.setReps, a pyramid) holds each set to its own
+  // target; a set without one in the list is held to `goal`, the same as an older target.
+  const goals = Array.isArray(target.setReps) ? target.setReps : []
+  const goalAt = i => (Number(goals[i]) > 0 ? Number(goals[i]) : goal)
   return {
     mode, target, goal, reps,
     weight: loadOf(entry, sets),
     count: reps.length,                                   // the dimension bodyweight work grows (#33)
     low: reps.length ? Math.min(...reps) : 0,
     amrap: reps.length ? reps[reps.length - 1] : 0,       // Greyskull's final set
-    ok: goal > 0 && enough && reps.length > 0 && reps.every(r => r >= goal)
+    ok: goal > 0 && enough && reps.length > 0 && reps.every((r, i) => r >= goalAt(i))
   }
 }
 
@@ -319,9 +328,9 @@ function sessionsIn(S, exId, fallback, rid) {
     if (!entry) return
     // A session that does not count for this exercise cannot become the baseline for its next
     // prescription. Exclusion is per-entry now (ENG-11): a legacy whole-workout
-    // `excludeFromProgression` flag still excludes every entry; a merged rehab block excludes
-    // only its own. `noProg` is frozen onto the entry at build time, so later routine edits
-    // never rewrite it. This is the only progression-exclusion path in the file.
+    // `excludeFromProgression` flag still excludes every entry; an entry's own `noProg` (kept
+    // out by hand during that session, or frozen there by an older build's deload routine)
+    // excludes only that one. This is the only progression-exclusion path in the file.
     if (entryExcluded(w, entry)) return
     if (!entry.sets.some(s => s.done && !isWarmupRow(s))) return
     const slot = entryRoutineId(w, entry)
@@ -592,12 +601,19 @@ export function nextPrescription(S, cfg, routine) {
 /**
  * Apply a prescription to freshly built sets. Only the fields the policy actually decided
  * are touched, and only on sets that have not been logged yet.
+ *
+ * `p.setReps`, when present, is the reps per work set (a plan with its sets at different reps,
+ * moved by the policy as one — session-start.js); work row k takes `p.setReps[k]`, and a row
+ * beyond the list (or a warm-up) takes `p.reps`.
  */
 export function applyPrescription(sets, p, step = 2.5) {
   if (!p || p.kind === 'off' || p.kind === 'first') return sets
+  let work = -1
   const out = sets.map(s => {
-    // Never rewrite a logged set (a ticked warm-up falling through here would be the data-loss
-    // the cascade fix removed, two files over). The prescription speaks to the work rows; an
+    if (!isWarmupRow(s)) work++
+    const reps = p.reps != null && Array.isArray(p.setReps) && p.setReps[work] > 0 && !isWarmupRow(s) ? p.setReps[work] : p.reps
+    // Never rewrite a logged set (a ticked warm-up falling through here would be data loss).
+    // The prescription speaks to the work rows; an
     // open warm-up only follows the reps or the hold it settled on, because insertWarmupRow
     // copied those from the work row before the policy had spoken. Its weight is re-ramped last.
     if (s.done) return s
@@ -611,14 +627,14 @@ export function applyPrescription(sets, p, step = 2.5) {
         const row = s.sides[side]
         return [side, row.done ? row : { ...row,
           ...(p.weight != null ? { w: p.weight } : {}),
-          ...(p.reps != null ? { r: p.reps / 2 } : {}),
+          ...(reps != null ? { r: reps / 2 } : {}),
         }]
       }))
       return syncSideAggregate({ ...s, sides })
     }
     const o = { ...s }
     if (p.weight != null) o.w = p.weight
-    if (p.reps != null) o.r = p.reps
+    if (reps != null) o.r = reps
     if (p.sec != null) o.sec = p.sec
     return o
   })

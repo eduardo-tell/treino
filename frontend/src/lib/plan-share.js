@@ -10,7 +10,7 @@
 
 import { EXIDX } from './exercises.js'
 import { cleanUrl } from './media-refs.js'
-import { modeOf, exLine, setWeightsOf } from './history.js'
+import { modeOf, exLine, setWeightsOf, setRepsOf } from './history.js'
 import { uid, todayISO, exCount } from './format.js'
 import { t, exerciseNameFor, exerciseNameClass, getLang, RTL_LANGS } from './i18n-core.js'
 import { convertWeight } from './units.js'
@@ -84,6 +84,8 @@ function cleanEx(e) {
     o.weight = loads[loads.length - 1] || 0
     o.setWeights = loads
   }
+  // Reps per set travel the same way, in step with the loads, when the plan keeps a list of them.
+  if (mode === 'reps' && Array.isArray(e.setReps)) o.setReps = cleanSetReps(e)
   // Progression settings travel with the plan — a shared Greyskull routine that arrives
   // without its rule is just a list of weights.
   if (e.prog) o.prog = e.prog
@@ -105,6 +107,12 @@ function cleanEx(e) {
   const intens = cleanIntensifier(e.intensifier)
   if (intens) o.intensifier = intens
   return o
+}
+
+/** One positive whole rep count per planned set (setRepsOf); a missing or garbage one is `reps`'s. */
+function cleanSetReps(e) {
+  const fallback = Math.max(1, Math.round(Number(e.reps)) || 10)
+  return setRepsOf(e).map(r => (r > 0 ? r : fallback))
 }
 
 /** A positive whole number of seconds or nothing — the same gate cleanEx applies on the way
@@ -165,7 +173,6 @@ export function buildPlanBundle(S, name) {
   const routines = (S.routines || []).map(r => ({
     id: r.id, name: r.name, emoji: r.emoji,
     ...(r.prog ? { prog: r.prog } : {}),
-    ...(r.excludeFromProgression === true ? { excludeFromProgression: true } : {}),
     ex: (r.ex || []).map(cleanEx)
   }))
   const usedIds = new Set(routines.flatMap(r => r.ex.map(e => e.id)))
@@ -219,6 +226,8 @@ export function parsePlan(raw, destinationUnit = 'kg') {
         next.weight = loads[loads.length - 1] || 0
         next.setWeights = loads
       }
+      if (modeOf(next) === 'reps' && Array.isArray(next.setReps)) next.setReps = cleanSetReps(next)
+      else delete next.setReps
       return convertedExercise(next, sourceUnit || destination, destination)
     })
   }))
@@ -271,7 +280,8 @@ export function mergePlan(s, bundle, { schedule } = {}) {
       name: r.name || t('Shared routine'),
       emoji: r.emoji,
       ...(r.prog ? { prog: r.prog } : {}),
-      ...(r.excludeFromProgression === true ? { excludeFromProgression: true } : {}),
+      // A bundle from an older build may still mark a routine `excludeFromProgression` (the
+      // removed "deload routine" switch). The fields are listed one by one, so it is left behind.
       ex: (r.ex || []).map(e => ({ ...e, id: exIdMap[e.id] || e.id }))
     })
   })

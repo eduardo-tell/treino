@@ -7,7 +7,7 @@ import { useUI } from '../store/useUI.js'
 import { exOr, betterWeight } from '../lib/exercises.js'
 import { usesBar } from '../lib/bar.js'
 import { loadKindFor, baseWeightFor, inventoryFor, rowLoad, sameLoad, plateDelta, dropGrid } from '../lib/plates.js'
-import { lastEntryFor, bestWeightFor, bestWeightForEntry, buildSets, freestyleConfig, defaultConfig, setsDoneActive, setUnitsTotal, supersetUnits, unitOf, setLabel, modeOf, isBw, isPerSide, repStep, EFFORT, effortOf, stepEffort, capEffort, cascadeWeight, insertWarmupRow, removeRowAt, pairAdjacent, unpairSuperset, cleanupSg, applyIntensifierPlan, pinnedNoteFor, exNoteFor, setsRepsOf } from '../lib/history.js'
+import { lastEntryFor, bestWeightFor, bestWeightForEntry, buildSets, freestyleConfig, defaultConfig, setsDoneActive, setUnitsTotal, supersetUnits, unitOf, setLabel, modeOf, isBw, isPerSide, repStep, EFFORT, effortOf, stepEffort, capEffort, insertWarmupRow, removeRowAt, pairAdjacent, unpairSuperset, cleanupSg, applyIntensifierPlan, pinnedNoteFor, exNoteFor, setsRepsOf } from '../lib/history.js'
 import { fmtNum, fmtPlate, exerciseNameText, fmtDate, exCount } from '../lib/format.js'
 import { speedUnitOf, toSpeed, fromSpeed } from '../lib/speed.js'
 import { beep, vibrate, unlock } from '../lib/sound.js'
@@ -21,12 +21,12 @@ import { Button, Check, NumberField } from '../components/ui.jsx'
 import { SetHeader, SetStepperCell } from '../components/SetTable.jsx'
 import { defaultIncrement, weightIncrement, stepWeight } from '../lib/progression.js'
 import { progressionGuidance } from '../lib/progression-copy.js'
-import { buildPlannedEntry, plannedConfigOf, builtOutOfProgression } from '../lib/session-start.js'
+import { buildPlannedEntry, plannedConfigOf } from '../lib/session-start.js'
 import { sessionNoProg, setSessionNoProg, setEntryNoProg, joinSessionNoProg } from '../lib/session-noprog.js'
 import { glyphOf } from '../lib/glyphs.js'
 import { markAllSetsDone, sessionHistory } from '../lib/backfill.js'
 import { bestSetFor } from '../lib/exercise-history.js'
-import { isWarmupRow, isDropSet, isRestPauseSet, dropsOf, clustersOf, addDrop, addCluster, removeDropAt, removeClusterAt, setDropAt, setClusterAt, nextDropWeight, nextBurstReps, isSideSet, makeSideSet, setSideField, toggleSide, addSideDrop, removeSideDropAt, setSideDropAt, addSideCluster, removeSideClusterAt, setSideClusterAt, WEIGHT_ORIGIN_MANUAL } from '../lib/workout-model.js'
+import { isWarmupRow, isDropSet, isRestPauseSet, dropsOf, clustersOf, addDrop, addCluster, removeDropAt, removeClusterAt, setDropAt, setClusterAt, nextDropWeight, nextBurstReps, isSideSet, makeSideSet, setSideField, toggleSide, addSideDrop, removeSideDropAt, setSideDropAt, addSideCluster, removeSideClusterAt, setSideClusterAt } from '../lib/workout-model.js'
 import { canMoveActiveWorkoutUnit, moveActiveWorkoutUnit } from '../lib/active-workout-order.js'
 import { nextOpenSet, workoutKeyAction } from '../lib/workout-keys.js'
 import { MUSCLE_NAME } from '../lib/muscles.js'
@@ -114,16 +114,9 @@ function ExerciseBlock({ entryIdx, compact, dense, editing, onToggle, onToggleSi
   // the row's aggregate (r/w/done/effort) in step via the model helper so every other reader
   // stays right. The done tick goes through onToggleSide → toggle() instead, so ticking a side
   // still fires the rest timer / auto-advance / workout-complete flow.
-  const setSide = (i, side, field, v) => {
-    if (field !== 'w') return mutSet(i, row => setSideField(row, side, field, v))
-    update(s => {
-      const e = s.active.entries[entryIdx]
-      const row = setSideField(e.sets[i], side, field, v)
-      row.sides[side].weightOrigin = WEIGHT_ORIGIN_MANUAL
-      e.sets[i] = row
-      e.sets = cascadeWeight(e.sets, i, v, side)
-    }, true)
-  }
+  // Like a straight row, an edit changes only that side of that set: the other side and every
+  // other set keep their own numbers.
+  const setSide = (i, side, field, v) => mutSet(i, row => setSideField(row, side, field, v))
   // Drop/burst edits accept an optional `side` ('L'|'R'): present for a per-side row (edits that
   // one limb's drop/burst), absent for a straight row (edits the row's own).
   const removeDrop = (i, di) => mutSet(i, row => isSideSet(row) ? removeSideDropAt(row, di) : removeDropAt(row, di))
@@ -178,7 +171,7 @@ function ExerciseBlock({ entryIdx, compact, dense, editing, onToggle, onToggleSi
       ? today.sec == null || today.sec === planned.sec
       : today.reps == null || (planned.repsMin > 0 ? today.reps >= planned.repsMin && today.reps <= planned.reps : today.reps === planned.reps)
     const note = todaySets !== (planned.sets || 1) || !inPlan
-      ? t('today {0}', setsRepsOf({ mode, sets: todaySets, reps: today.reps, sec: today.sec }))
+      ? t('today {0}', setsRepsOf({ mode, sets: todaySets, reps: today.reps, setReps: today.setReps, sec: today.sec }))
       : entry.carried ? t('reps from your last session') : null
     return <div className="small dim planline" style={{ marginBottom: 4 }}>
       {t('Plan: {0}', setsRepsOf({ ...planned, mode }))}{note ? ' · ' + note : ''}
@@ -488,9 +481,9 @@ function ExerciseBlock({ entryIdx, compact, dense, editing, onToggle, onToggleSi
         <button className="iconbtn" aria-label={t('More')} title={t('More')} onClick={openMore}><Icon name="more" /></button>
       </div>
     </div>
-    {/* Kept out of progression: by hand for this session (the ⋯ menu, with its undo right here),
-        or by a deload or rehab routine, which owns that choice and offers no undo. On in every
-        view, compact included: it changes what the next session is built from. */}
+    {/* Kept out of progression by hand for this session (the ⋯ menu, or the whole workout from
+        the header ⋮), with its undo right here. On in every view, compact included: it changes
+        what the next session is built from. */}
     {entry.noProg === true && <div className="noprog">
       <Icon name="pause" /><span>{t('Not counted for progression')}</span>
       {onNoProg && <button type="button" className="chip" onClick={() => onNoProg(false)}>{t('Undo')}</button>}
@@ -753,12 +746,8 @@ function ActiveWorkout() {
     // hold put aside must not outrank what you just typed, or the field would read 45 and the ▶
     // would still hold the 30 the row was asking for before.
     if (field === 'sec') delete e.sets[i].planSec
-    // Changing a weight cascades to following inherited sets of the same phase, so a correction
-    // carries through without retyping every row while explicit manual exceptions stay put.
-    if (field === 'w') {
-      e.sets[i].weightOrigin = WEIGHT_ORIGIN_MANUAL
-      e.sets = cascadeWeight(e.sets, i, v)
-    }
+    // Every set is edited on its own: a weight or reps typed into one row never rewrites the
+    // rows after it (they used to inherit a changed weight).
   })
   const modeAt = idx => modeOf({ ...(A.entries[idx].target || {}), id: A.entries[idx].id })
   const addSet = idx => mutEntry(idx, e => {
@@ -816,22 +805,16 @@ function ActiveWorkout() {
   const moveCurrentUnit = direction => moveUnitAt(cur, direction)
 
   // "Don't count for progression" from an exercise's ⋯ menu (Discord, asierlama: an injury day).
-  // It stamps the entry's `noProg`, the flag a deload routine freezes onto its entries: the saved
-  // workout keeps it (finish-workout.js), and the next prescription and "last time" read past
-  // this entry (history.js entryExcluded). This exercise, this session; the routine is untouched.
-  // Unlike a deload's, its rows keep the prescription through any rebuild (builtOutOfProgression),
+  // It stamps the entry's `noProg`: the saved workout keeps it (finish-workout.js), and the next
+  // prescription and "last time" read past this entry (history.js entryExcluded). This exercise,
+  // this session; the routine is untouched. Its rows keep the prescription through any rebuild,
   // so switching it off again leaves the numbers this session should count at. Counting one
   // exercise again also ends "the whole workout" from the header ⋮ (lib/session-noprog.js).
   const setNoProg = (idx, on) => update(s => setEntryNoProg(s.active, idx, on))
-  // A deload or rehab routine keeps its own exercises out (RoutineEdit). That is the routine's
-  // setting, so its entries get the marker but no switch.
-  const routineKeepsOut = e => !!e?.rid && S.routines.some(r => r.id === e.rid && r.excludeFromProgression === true)
   // The same for the whole session from the header ⋮ (Discord, asierlama: "exclude the current
   // workout" on an injury day): every exercise gets the marker, and one added later joins them.
-  // Absent when a deload or rehab routine already keeps every exercise out, since nothing is left
-  // for the switch to change. Off counts them all again, apart from those.
-  const noProgSwitchable = !A.entries.length || A.entries.some(e => !routineKeepsOut(e))
-  const toggleSessionNoProg = () => update(s => setSessionNoProg(s.active, !sessionNoProg(s.active), routineKeepsOut))
+  // Off counts them all again.
+  const toggleSessionNoProg = () => update(s => setSessionNoProg(s.active, !sessionNoProg(s.active)))
 
   // One prop object per entry so the card and list layouts share the exact same wiring. The
   // exercise-level actions (swap, move, remove) address the entry itself, so the "more" menu of
@@ -854,7 +837,7 @@ function ActiveWorkout() {
     onRemoveSetAt: i => removeSetAt(idx, i),
     onStartTimed: i => startTimed(idx, i),
     onProgressionSettings: editing ? null : () => openProgressionSettings(idx),
-    onNoProg: routineKeepsOut(A.entries[idx]) ? null : on => setNoProg(idx, on),
+    onNoProg: on => setNoProg(idx, on),
   })
   const navigateUnit = direction => {
     const targetFor = active => {
@@ -915,7 +898,7 @@ function ActiveWorkout() {
       A.backfill && A.entries.length > 0 && { icon: 'checkCircle', label: t('Mark all sets done'), onClick: markAllDone },
       { icon: 'pencil', label: t('Rename workout'), onClick: renameWorkoutSheet },
       !editing && { icon: 'plus', label: t('Add routine'), sub: t('Bring another routine into this session'), onClick: addRoutineToSessionSheet },
-      noProgSwitchable && { icon: 'pause', label: t('Don’t count for progression'), sub: t('Every exercise in this workout'), on: sessionNoProg(A), onClick: toggleSessionNoProg },
+      { icon: 'pause', label: t('Don’t count for progression'), sub: t('Every exercise in this workout'), on: sessionNoProg(A), onClick: toggleSessionNoProg },
       { icon: 'list', label: t('Layout'), sub: LAYOUT_LABEL[workoutView] || LAYOUT_LABEL.cards, onClick: openLayoutMenu },
     ],
   })
@@ -959,9 +942,9 @@ function ActiveWorkout() {
         // source, same prescription, same stamped target, and in a workout logged into the past the
         // same history from before its day), and only what you already logged is
         // kept in place (done warm-ups first, then done work sets, then the fresh remainder).
-        // Without a prescription only in a routine kept out of progression: an exercise kept out
-        // by hand keeps its prescription, so its Undo leaves the numbers it should count at.
-        const built = buildPlannedEntry(sessionHistory(s), full, activeRoutine, { noProg: builtOutOfProgression(activeEntry, activeRoutine) })
+        // An exercise kept out of progression keeps its prescription, so its Undo leaves the
+        // numbers it should count at.
+        const built = buildPlannedEntry(sessionHistory(s), full, activeRoutine)
         const fresh = built.sets
         const doneWarm = activeEntry.sets.filter(x => x.done && isWarmupRow(x))
         const doneWork = activeEntry.sets.filter(x => x.done && !isWarmupRow(x))
@@ -1308,17 +1291,13 @@ function ActiveWorkout() {
     <Button onClick={() => exercisePicker((ex, quick) => {
       // A freehand add inherits the current unit's routine (its `rid`) so it lands in that
       // routine's block in a combined session and gets a real prescription; a routine-less
-      // freestyle session has no `rid` to inherit. It inherits the block's `noProg` too: an
-      // exercise added to a rehab or deload routine's block is kept out of progression like the
-      // rest of it, the way a swap or an edit there is — it takes the routine's own numbers and
-      // never becomes the baseline the regular sessions progress from. An exercise kept out by
-      // hand (its ⋯ menu) is that exercise's own choice for today and is not passed on; a session
-      // kept out as a whole (the header ⋮) takes the new one with it (joinSessionNoProg).
+      // freestyle session has no `rid` to inherit. An exercise kept out by hand (its ⋯ menu) is
+      // that exercise's own choice for today and is not passed on; a session kept out as a whole
+      // (the header ⋮) takes the new one with it (joinSessionNoProg).
       const curEntry = A.entries[A.cur]
       const curRid = curEntry?.rid
       const routine = curRid ? S.routines.find(r => r.id === curRid) : null
       const freestyle = !routine
-      const noProg = !freestyle && builtOutOfProgression(curEntry, routine)
       // Freestyle has no routine prescription to apply: show the last target in the config
       // sheet and carry its completed rows forward. A planned session uses its configured
       // target when progression is off, while progression-enabled sessions keep their path.
@@ -1333,9 +1312,9 @@ function ActiveWorkout() {
           ? { target: { ...cfg }, plan: null, sets: applyIntensifierPlan(buildSets(past, full, {
             step: modeOf(full) === 'reps' ? weightIncrement(full, s.unit) : defaultIncrement(ex.id, s.unit), preferLast: true,
           }), full, dropGrid(s, full)) }
-          : buildPlannedEntry(past, full, routine, { noProg })
+          : buildPlannedEntry(past, full, routine)
         const insertAt = insertionIndexAfterCurrentUnit(supersetUnits(s.active.entries), s.active.cur, s.active.entries.length)
-        s.active.entries.splice(insertAt, 0, joinSessionNoProg(s.active, { id: ex.id, ...built, ...(curRid ? { rid: curRid } : {}), ...(noProg ? { noProg: true } : {}) }))
+        s.active.entries.splice(insertAt, 0, joinSessionNoProg(s.active, { id: ex.id, ...built, ...(curRid ? { rid: curRid } : {}) }))
         s.active.cur = insertAt
         useUI.getState().shiftRestOwner(insertAt, 1)
       })

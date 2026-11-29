@@ -66,15 +66,16 @@ describe('active exercise swap sheet flow', () => {
   })
 })
 
-// A slot of a routine kept out of progression (rehab, deload) stays out when it is swapped,
-// whether the replacement takes its place or, beside logged sets, goes in after it.
+// A slot kept out of progression by hand stays out when it is swapped, whether the replacement
+// takes its place or, beside logged sets, goes in after it. Its replacement keeps the
+// prescription, so the marker's Undo leaves numbers that are right to count.
 describe('swapping an exercise kept out of progression', () => {
-  const install = done => {
+  const install = (done, routine = { id: 'main', name: 'Main', ex: [] }) => {
     const S = clone(DEF)
-    S.routines = [{ id: 'rehab', name: 'Rehab', excludeFromProgression: true, ex: [] }]
+    S.routines = [routine]
     S.active = {
-      id: 'swap-noprog', d: '2026-08-27', start: Date.now(), routineIds: ['rehab'], name: 'Rehab', bw: null, cur: 0,
-      entries: [{ ...entry(ids[0], done), rid: 'rehab', noProg: true }],
+      id: 'swap-noprog', d: '2026-08-27', start: Date.now(), routineIds: [routine.id], name: routine.name, bw: null, cur: 0,
+      entries: [{ ...entry(ids[0], done), rid: routine.id, noProg: true }],
     }
     useStore.setState({ S, user: null })
   }
@@ -83,8 +84,8 @@ describe('swapping an exercise kept out of progression', () => {
     install(false)
     submitSwap(0, EXDB[2], { mode: 'reps', sets: 1, reps: 12, weight: 10 })
     const [swapped] = useStore.getState().S.active.entries
-    expect(swapped).toMatchObject({ id: ids[2], rid: 'rehab', noProg: true })
-    expect(swapped.plan.kind).toBe('off')
+    expect(swapped).toMatchObject({ id: ids[2], rid: 'main', noProg: true })
+    expect(swapped.plan.kind).not.toBe('off')
   })
 
   it('keeps it out when the replacement goes in after logged sets', () => {
@@ -94,8 +95,18 @@ describe('swapping an exercise kept out of progression', () => {
     act(() => confirm.render(confirm.close).props.onConfirm())
     const entries = useStore.getState().S.active.entries
     expect(entries.map(e => e.id)).toEqual([ids[0], ids[2]])
-    expect(entries[1]).toMatchObject({ rid: 'rehab', noProg: true })
-    expect(entries[1].plan.kind).toBe('off')
+    expect(entries[1]).toMatchObject({ rid: 'main', noProg: true })
+    expect(entries[1].plan.kind).not.toBe('off')
+  })
+
+  // The "deload routine" switch is gone: a routine an older build saved with it on builds the
+  // replacement with its prescription like any other.
+  it('builds the replacement with its prescription in a routine still carrying the removed deload flag', () => {
+    install(false, { id: 'old', name: 'Old deload', excludeFromProgression: true, ex: [] })
+    submitSwap(0, EXDB[2], { mode: 'reps', sets: 1, reps: 12, weight: 10 })
+    const [swapped] = useStore.getState().S.active.entries
+    expect(swapped).toMatchObject({ id: ids[2], rid: 'old', noProg: true })
+    expect(swapped.plan.kind).not.toBe('off')
   })
 })
 

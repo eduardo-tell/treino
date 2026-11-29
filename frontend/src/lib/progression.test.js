@@ -818,8 +818,8 @@ describe('an edited plan restarts progression (#275)', () => {
   })
 })
 
-// "Excluded from progression" is per-entry now (ENG-11): a rehab routine combined with real
-// work must exclude only its own exercises, not the whole session.
+// "Excluded from progression" is per-entry now (ENG-11): an entry kept out (by hand, or saved by
+// an older build's rehab routine) excludes only itself, not the whole session.
 describe('per-entry noProg (combine routines)', () => {
   const PRESS = EXDB.find(e => e.bp !== 'cardio' && e.id !== LIFT && !['upper legs', 'lower legs', 'back', 'hips', 'glutes'].includes(e.bp)).id
   const tgt = w => ({ sets: 3, reps: 5, weight: w })
@@ -977,6 +977,47 @@ describe('applyPrescription', () => {
 
   it('never shrinks a session that has already logged sets', () => {
     expect(applyPrescription(sets, { kind: 'up', weight: 60, sets: 1 })).toHaveLength(sets.length)
+  })
+
+  it('gives each work row its own reps from p.setReps, warm-ups and extra rows the anchor', () => {
+    const rows = [
+      { w: 20, r: 8, done: false, phase: 'warmup' },
+      { w: 40, r: 12, done: false }, { w: 45, r: 10, done: false }, { w: 50, r: 8, done: false }, { w: 50, r: 8, done: false },
+    ]
+    const out = applyPrescription(rows, { kind: 'hold', reps: 9, setReps: [13, 11, 9] })
+    expect(out.map(s => s.r)).toEqual([9, 13, 11, 9, 9])
+    // Without p.reps there is nothing to move, whatever the list says.
+    expect(applyPrescription(rows, { kind: 'up', weight: 52.5, setReps: [1, 1, 1] }).slice(1).map(s => s.r)).toEqual([12, 10, 8, 8])
+  })
+})
+
+// A plan can ask each set for its own reps (cfg.setReps, a 12/10/8 pyramid). `reps` stays the
+// last set's, and the list is part of the plan only when the sets actually differ.
+describe('per-set reps in a plan', () => {
+  it('stamps the list in the plan only when the sets differ', () => {
+    expect(plannedOf({ id: LIFT, sets: 3, reps: 8, setReps: [12, 10, 8], weight: 50 }))
+      .toEqual({ sets: 3, reps: 8, setReps: [12, 10, 8], weight: 50 })
+    expect(plannedOf({ id: LIFT, sets: 3, reps: 10, setReps: [10, 10, 10], weight: 50 }))
+      .toEqual({ sets: 3, reps: 10, weight: 50 })
+    // A double-progression range is every set's: no list rides along.
+    expect(plannedOf({ id: LIFT, sets: 2, reps: 12, repsMin: 8, setReps: [12, 9] })).not.toHaveProperty('setReps')
+  })
+
+  it('reads changing one set\'s reps as an edited plan, and an older stamp as the same plan', () => {
+    const planned = plannedOf({ id: LIFT, sets: 3, reps: 8, setReps: [12, 10, 8] })
+    expect(planChanged(planned, { id: LIFT, sets: 3, reps: 8, setReps: [12, 10, 8] })).toBe(false)
+    expect(planChanged(planned, { id: LIFT, sets: 3, reps: 8, setReps: [12, 9, 8] })).toBe(true)
+    // A session stamped before per-set reps existed, against the same plan saved with a uniform list.
+    expect(planChanged({ sets: 3, reps: 10, weight: 50 }, { id: LIFT, sets: 3, reps: 10, setReps: [10, 10, 10], weight: 50 })).toBe(false)
+  })
+
+  it('judges each set against its own target', () => {
+    const target = { sets: 3, reps: 8, setReps: [12, 10, 8] }
+    const done = reps => ({ id: LIFT, target, sets: reps.map(r => ({ w: 50, r, done: true })) })
+    expect(readSession(done([12, 10, 8])).ok).toBe(true)
+    // Eight in the first set is short of its twelve, even though it meets the last set's eight.
+    expect(readSession(done([8, 10, 8])).ok).toBe(false)
+    expect(readSession(done([12, 10, 7])).ok).toBe(false)
   })
 })
 

@@ -4,7 +4,7 @@ import { useUI } from './store/useUI.js'
 import { EXDB, EXIDX, BODYPARTS, isCardio, allExercises, equipmentOf, smOf, searchExercises, exOr, isAssisted, betterWeight, beatsWeight } from './lib/exercises.js'
 import { activeProfile, exAvailable, ALL_EQUIPMENT, newProfile } from './lib/equipment.js'
 import { fmtDate, fmtDateRange, fmtNum, fmtPlate, exerciseNameText, fmtVol, fmtDur, durPart, todayISO, isoOf, uid, exCount, routineCount, setsWorkCount, DAYN, DAYS, weekOrder, weekStartOf, weekDayOffset, MONTHS_LONG, ACCENTS } from './lib/format.js'
-import { lastEntryFor, bestWeightFor, bestWeightForEntry, buildSets, effectiveRoutineIds, workoutDay, workoutVolume, setsDone, setsDoneActive, setUnitsTotal, lastBW, supersetUnits, sessionSections, unitOf, setLabel, defaultConfig, cleanupSg, modeOf, effortOf, EFFORT, capEffort, stepEffort, isBw, workSetsDone, applyIntensifierPlan, setWeightsOf, NOTE_MAX } from './lib/history.js'
+import { lastEntryFor, bestWeightFor, bestWeightForEntry, buildSets, effectiveRoutineIds, workoutDay, workoutVolume, setsDone, setsDoneActive, setUnitsTotal, lastBW, supersetUnits, sessionSections, unitOf, setLabel, defaultConfig, cleanupSg, modeOf, effortOf, EFFORT, capEffort, stepEffort, isBw, workSetsDone, applyIntensifierPlan, setWeightsOf, setRepsOf, NOTE_MAX } from './lib/history.js'
 import { usesBar, defaultBarWeight, hasBarOverride, isNoBar } from './lib/bar.js'
 import { PLATE_SIZES, pairsOf, ownsPlates, withPlatePairs, withStandardPlates, withLoadKind, loadKindFor, baseWeightFor, dropGrid } from './lib/plates.js'
 import { toScale, rirOf, EFFORT_PRESETS, effortColor } from './lib/effort.js'
@@ -41,7 +41,7 @@ import { nextUnfinishedUnit } from './lib/supersetFlow.js'
 import { swapActiveExercise } from './lib/active-exercise-swap.js'
 import { useSheetKeyboard, useRevealActiveChip, tappable } from './lib/use-sheet-keyboard.js'
 import { isFav, toggleFav, sortFavouritesFirst } from './lib/favourites.js'
-import { buildSessionEntries, buildPlannedEntry, builtOutOfProgression } from './lib/session-start.js'
+import { buildSessionEntries, buildPlannedEntry } from './lib/session-start.js'
 import { joinSessionNoProg } from './lib/session-noprog.js'
 import { buildCombinedEntries, deriveSessionName } from './lib/session-merge.js'
 import { workoutsOn, backfillStart, backfillEnd, completeBackfill, historyAsOf, sessionHistory } from './lib/backfill.js'
@@ -1180,16 +1180,16 @@ export function swapActiveWorkoutExercise(index) {
     const past = sessionHistory(st)
     const built = freestyle
       ? { target: { ...cfg }, plan: null, sets: applyIntensifierPlan(buildSets(past, full, { step, preferLast: true }), full, dropGrid(st, full)) }
-      : buildPlannedEntry(past, full, slotRoutine, { noProg: builtOutOfProgression(current, slotRoutine) })
+      : buildPlannedEntry(past, full, slotRoutine)
     const replacement = {
       id: ex.id,
       ...built,
       ...(current.rid ? { rid: current.rid } : {}),
       // A slot kept out of progression stays out once swapped. Replaced in place the entry keeps
       // it anyway; inserted beside logged sets, the replacement would otherwise count as a
-      // regular session of the new exercise. Only a deload or rehab slot is built without a
-      // prescription (above): one kept out by hand keeps the marker and its Undo on the card,
-      // and an Undo must leave numbers that are right to count.
+      // regular session of the new exercise. It is still built with its prescription (above):
+      // it keeps the marker and its Undo on the card, and an Undo must leave numbers that are
+      // right to count.
       ...(current.noProg === true ? { noProg: true } : {}),
     }
 
@@ -1398,7 +1398,12 @@ function ExConfig({ ex, existing, onSave, onDelete, onReplace, close, routine, i
     if (cardio) onSave({ sets, min: Math.max(1, Math.round(c.min) || 20), speed: Math.max(0, c.speed || 8), ...withNote, ...withRest })
     else if (mode === 'time') onSave({ ...withLoads, mode: 'time', sec: Math.max(1, Math.round(c.sec) || 45), ...prog, ...withNote, ...withRest })
     else {
-      const reps = Math.max(1, Math.round(c.reps) || 10)
+      // Each set keeps its own reps (setReps, one per planned set like setWeights), and `reps`
+      // is the last set's: the one `weight` mirrors too, and the anchor progression moves the
+      // others with (session-start.js). Double progression is the exception — its range is every
+      // set's at once, so it saves the range alone and no list that would contradict it.
+      const setReps = setRepsOf(c).map(r => Math.max(1, Math.round(r) || 10))
+      const reps = double ? Math.max(1, Math.round(c.reps) || 10) : setReps[setReps.length - 1]
       let range = null
       let top = reps
       if (double) {
@@ -1407,6 +1412,7 @@ function ExConfig({ ex, existing, onSave, onDelete, onReplace, close, routine, i
       }
       const out = { ...withLoads, mode: 'reps', reps: top, ...prog, ...withNote, ...withRest }
       if (double) out.repsMin = range.repsMin
+      else out.setReps = setReps
       if (c.intensifier && c.intensifier.type) out.intensifier = intensifierToSave(c.intensifier)
       onSave(out)
     }
@@ -1417,28 +1423,43 @@ function ExConfig({ ex, existing, onSave, onDelete, onReplace, close, routine, i
     next[i] = v
     return { ...x, setWeights: next, sets: next.length, weight: next[next.length - 1] || 0 }
   })
+  // Reps are per set like weights: a row's reps change that row alone. `reps` follows the last
+  // set (see save), so the summary everything else reads stays a real target while typing.
+  const reps = setRepsOf(c)
   const setRepsAt = (i, v) => {
-    // Reps are still one exercise-level target, so changing any row changes every row and
-    // reopens all of their local "done editing" checks.
-    setFinishedSets(new Set())
-    setC(x => ({ ...x, reps: v }))
+    setFinishedSets(done => { const next = new Set(done); next.delete(i); return next })
+    setC(x => {
+      const next = setRepsOf(x).slice()
+      next[i] = v
+      return { ...x, setReps: next, reps: next[next.length - 1] }
+    })
   }
   const changeWeightAt = (i, v) => {
     setFinishedSets(done => { const next = new Set(done); next.delete(i); return next })
     setWeightAt(i, v)
   }
+  // A new set copies the last one's weight and reps; the two lists always stay the same length.
   const addSet = () => setC(x => {
     const next = [...setWeightsOf(x), setWeightsOf(x).at(-1) || 0]
-    return { ...x, setWeights: next, sets: next.length, weight: next[next.length - 1] || 0 }
+    const lastReps = setRepsOf(x).at(-1)
+    const nextReps = [...setRepsOf(x), lastReps > 0 ? lastReps : (x.reps || 10)]
+    return { ...x, setWeights: next, setReps: nextReps, sets: next.length, weight: next[next.length - 1] || 0 }
   })
   const removeSet = i => {
     setFinishedSets(done => new Set([...done].filter(j => j !== i).map(j => j > i ? j - 1 : j)))
     setC(x => {
       const next = setWeightsOf(x).filter((_, j) => j !== i)
       const kept = next.length ? next : [0]
-      return { ...x, setWeights: kept, sets: kept.length, weight: kept[kept.length - 1] || 0 }
+      const repsLeft = setRepsOf(x).filter((_, j) => j !== i)
+      const keptReps = repsLeft.length ? repsLeft : [x.reps || 10]
+      // Under double progression `reps` is the range's top, not a set's: a list left over from
+      // before the rule changed must not move it when a set goes.
+      const top = double ? {} : { reps: keptReps[keptReps.length - 1] }
+      return { ...x, setWeights: kept, setReps: keptReps, sets: kept.length, weight: kept[kept.length - 1] || 0, ...top }
     })
   }
+  const repRange = double ? normalizeRepRange(c.reps, c.repsMin, 1) : null
+  const repRangeLabel = repRange ? (repRange.repsMin < repRange.reps ? `${repRange.repsMin}–${repRange.reps}` : String(repRange.reps)) : ''
   const toggleFinished = i => setFinishedSets(done => {
     const next = new Set(done)
     next.has(i) ? next.delete(i) : next.add(i)
@@ -1486,10 +1507,13 @@ function ExConfig({ ex, existing, onSave, onDelete, onReplace, close, routine, i
             onDecrease={() => changeWeightAt(i, Math.max(0, Math.round(((w || 0) - 2.5) * 100) / 100))}
             onIncrease={() => changeWeightAt(i, Math.max(0, Math.round(((w || 0) + 2.5) * 100) / 100))}
             decreaseLabel={t('Decrease')} increaseLabel={t('Increase')} />
-          {mode === 'reps' && <SetStepperCell kind="r" value={c.reps} decimal={false}
+          {/* Double progression's range is every set's at once (edited under Progression), so a
+              row shows it rather than offering reps of its own that the range would overrule. */}
+          {mode === 'reps' && double && <div className="stp r plain"><span className="val">{repRangeLabel}</span></div>}
+          {mode === 'reps' && !double && <SetStepperCell kind="r" value={reps[i]} decimal={false}
             onChange={v => setRepsAt(i, v)}
-            onDecrease={() => setRepsAt(i, Math.max(0, Math.round((c.reps || 0) - 1)))}
-            onIncrease={() => setRepsAt(i, Math.max(0, Math.round((c.reps || 0) + 1)))}
+            onDecrease={() => setRepsAt(i, Math.max(0, Math.round((reps[i] || 0) - 1)))}
+            onIncrease={() => setRepsAt(i, Math.max(0, Math.round((reps[i] || 0) + 1)))}
             decreaseLabel={t('Decrease')} increaseLabel={t('Increase')} />}
           <Check checked={finishedSets.has(i)} onChange={() => toggleFinished(i)} label={t('Done')} />
         </div>)}
@@ -2113,7 +2137,7 @@ export function beginWorkout(routineIds, bw) {
     s.active = {
       id: uid(), d: todayISO(), start: Date.now(),
       // A session tracks its routines as a list; per-entry `rid` carries which one each
-      // exercise came from. No top-level `excludeFromProgression` — per-entry `noProg` does it.
+      // exercise came from. Exclusion from progression is per entry (`noProg`), set by hand.
       routineIds: rids,
       name: routines.length ? deriveSessionName(routines.map(r => r.name)) : t('Freestyle'),
       bw: bw || null, cur: 0, entries,

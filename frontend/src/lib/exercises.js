@@ -242,7 +242,7 @@ function corpusOf(e) {
   // The name run together, so "benchpress" or "bench-press" finds "bench press" the way "pullup"
   // already found the names that spell it that way (QA 1.3.9). Name only: joined across fields,
   // a body part and an equipment word would start matching as one.
-  const entry = { v, s, joined: joinWords(name), nameWords: name.split(/\s+/).filter(Boolean) }
+  const entry = { v, s, name, joined: joinWords(name), nameWords: name.split(/\s+/).filter(Boolean) }
   corpusCache.set(e, entry)
   return entry
 }
@@ -299,5 +299,18 @@ export function searchExercises(list, query) {
   const tokens = queryTokens(query)
   if (!tokens.length) return list
   const fuzzy = new Set(tokens.filter(tok => !list.some(e => hits(corpusOf(e), tok))))
-  return list.filter(e => matchTokens(e, tokens, fuzzy))
+  const found = list.filter(e => matchTokens(e, tokens, fuzzy))
+  if (tokens.length < 2) return found
+  // A query of several words typed as a phrase ("pull down", "remada articulada") puts the names
+  // that hold that exact phrase first — starting with it, then containing it — ahead of names
+  // that only have the words scattered across the corpus ("lateral pulldown" matches "pull" and
+  // "down" too). Each tier keeps catalogue order, and one-word searches keep it untouched.
+  const phrase = tokens.join(' ')
+  const tier = e => {
+    const name = corpusOf(e).name
+    return name.startsWith(phrase) ? 0 : name.includes(phrase) ? 1 : 2
+  }
+  const ranked = found.map((e, i) => ({ e, i, t: tier(e) }))
+  ranked.sort((a, b) => a.t - b.t || a.i - b.i)
+  return ranked.map(r => r.e)
 }

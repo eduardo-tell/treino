@@ -9,7 +9,7 @@ const st = {
   routines: [
     { id: 'r1', name: 'Strength', prog: 'off', ex: [{ id: '0025', sets: 3, reps: 5, weight: 60 }, { id: '0031', sets: 3, reps: 8, weight: 40 }] },
     { id: 'r2', name: 'Core', prog: 'off', ex: [{ id: '0047', sets: 3, reps: 12, weight: 0 }] },
-    { id: 'rehab', name: 'Rehab', excludeFromProgression: true, ex: [{ id: '0050', sets: 2, reps: 15, weight: 5 }] },
+    { id: 'old', name: 'Old deload', excludeFromProgression: true, ex: [{ id: '0050', sets: 2, reps: 15, weight: 5 }] },
   ],
 }
 
@@ -37,10 +37,10 @@ describe('buildCombinedEntries', () => {
     expect(combined).toEqual(buildSessionEntries(st, st.routines[0]))
   })
 
-  it('carries an excluded routine’s per-entry noProg through the merge', () => {
-    const { entries } = buildCombinedEntries(st, ['r1', 'rehab'])
-    expect(entries.find(e => e.id === '0050')).toMatchObject({ rid: 'rehab', noProg: true })
-    expect(entries.find(e => e.id === '0025').noProg).toBeUndefined()
+  it('ignores a stale excludeFromProgression on a routine (the removed deload switch)', () => {
+    const { entries } = buildCombinedEntries(st, ['r1', 'old'])
+    expect(entries.find(e => e.id === '0050').rid).toBe('old')
+    expect(entries.some(e => 'noProg' in e)).toBe(false)
   })
 })
 

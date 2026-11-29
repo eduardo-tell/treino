@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { matchExercise, normalizeStr, EXIDX, imgSrc, gifSrc } from './exercises.js'
+import { matchExercise, normalizeStr, searchExercises, EXIDX, CATALOGUE, imgSrc, gifSrc } from './exercises.js'
 import { _setLangState } from './i18n-core.js'
 import ptBR from '../exercise-names/pt-BR.js'
 
@@ -143,5 +143,36 @@ describe('the exercise dataset', () => {
     expect(ptBR['9001']).toBe('remada máquina')
     expect(imgSrc(ex)).toBe('/exercises/remada-maquina.png')
     expect(gifSrc(ex)).toBe('/exercises/remada-maquina.png')
+  })
+
+  it('includes the articulated row, the high-pulley pulldown and the pec deck', () => {
+    expect(EXIDX['9002']).toMatchObject({ n: 'lever articulated row', bp: 'back', eq: 'leverage machine', tg: 'upper back' })
+    expect(EXIDX['9003']).toMatchObject({ n: 'cable high pulley pulldown', bp: 'back', eq: 'cable', tg: 'lats' })
+    expect(EXIDX['9004']).toMatchObject({ n: 'pec deck fly', bp: 'chest', eq: 'leverage machine', tg: 'pectorals' })
+    expect(ptBR['9002']).toBe('remada articulada')
+    expect(ptBR['9003']).toBe('pull down na polia alta')
+    expect(ptBR['9004']).toBe('peck deck (voador)')
+    for (const id of ['9002', '9003', '9004']) {
+      expect(imgSrc(EXIDX[id])).toMatch(/\.jpg$/)
+      expect(gifSrc(EXIDX[id])).toMatch(/\.gif$/)
+    }
+  })
+
+  it('finds the new machines by their Portuguese gym names', () => {
+    _setLangState('pt-BR', {}, null, ptBR)
+    try {
+      const ids = query => CATALOGUE.filter(e => matchExercise(e, query)).map(e => e.id)
+      expect(ids('remada articulada')).toContain('9002')
+      expect(ids('pull down')).toContain('9003')
+      expect(ids('polia alta')).toContain('9003')
+      expect(ids('peck deck')).toContain('9004')
+      expect(ids('voador')).toContain('9004')
+      // A phrase puts the name that holds it ahead of names with the words scattered around.
+      expect(searchExercises(CATALOGUE, 'pull down')[0].id).toBe('9003')
+      expect(searchExercises(CATALOGUE, 'remada articulada')[0].id).toBe('9002')
+      expect(searchExercises(CATALOGUE, 'peck deck')[0].id).toBe('9004')
+    } finally {
+      _setLangState('en')
+    }
   })
 })

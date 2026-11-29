@@ -25,7 +25,8 @@ const BENCH = '0025'
 const ROW = '0027'
 const routines = [
   { id: 'main', name: 'Main', ex: [{ id: BENCH, sets: 1, reps: 5, weight: 100 }] },
-  { id: 'deload', name: 'Deload', excludeFromProgression: true, ex: [{ id: ROW, sets: 1, reps: 8, weight: 40 }] },
+  // Saved by an older build with the removed "deload routine" switch on; the flag is ignored now.
+  { id: 'old', name: 'Old deload', excludeFromProgression: true, ex: [{ id: ROW, sets: 1, reps: 8, weight: 40 }] },
 ]
 const history = [{
   id: 'w1', d: '2026-09-20', routineIds: ['main'],
@@ -145,8 +146,8 @@ describe('don’t count this session for progression', () => {
   })
 
   // The flag set by hand only stops the session from counting; the rows stay at the
-  // prescription. A rebuild that read it as "a deload routine's exercise" put them back at the
-  // routine's own numbers with no prescription, and the Undo then let those numbers count.
+  // prescription. A rebuild that dropped the prescription put them back at the routine's own
+  // numbers, and the Undo then let those numbers count.
   describe('a rebuild of an exercise kept out by hand keeps its prescription', () => {
     // Main plans 60; the last session that counted was 100 × 5, so today opens at 102.5.
     const planned = [{ id: 'main', name: 'Main', ex: [{ id: BENCH, sets: 1, reps: 5, weight: 60 }, { id: ROW, sets: 1, reps: 8, weight: 30 }] }]
@@ -216,24 +217,26 @@ describe('don’t count this session for progression', () => {
     })
   })
 
-  it('a deload routine’s exercise saved in Progression settings stays at the routine’s own numbers', () => {
-    // 70 × 8 in Main would put a counting row at 75; the deload keeps its 40.
-    const rowInMain = { id: 'w0', d: '2026-09-18', routineIds: ['main'], entries: [{ id: ROW, rid: 'main', target: { sets: 1, reps: 8, weight: 70 }, sets: [{ w: 70, r: 8, done: true }] }] }
-    renderWorkout([{ ...entry(ROW, 'deload', 40, { noProg: true }), target: { sets: 1, reps: 8, weight: 40 }, sets: [{ w: 40, r: 8, done: false }] }], { withHistory: [...history, rowInMain] })
+  it('a routine still carrying the removed deload flag: its exercise gets the switch and the undo like any other', () => {
+    renderWorkout([entry(ROW, 'old', 40, { noProg: true })])
+    expect(marker().querySelector('button').textContent).toBe('Undo')
+    const item = menuItem(openMenu(), 'Don’t count for progression')
+    expect(item).toBeTruthy()
+    act(() => item.click())
+    expect(active().entries[0].noProg).toBeUndefined()
+  })
+
+  it('a routine still carrying the removed deload flag: a rebuild keeps the prescription', () => {
+    // 70 × 8 last time, and a row goes up in 5s: 75, not the routine's own 40.
+    const rowInOld = { id: 'w0', d: '2026-09-18', routineIds: ['old'], entries: [{ id: ROW, rid: 'old', target: { sets: 1, reps: 8, weight: 70 }, sets: [{ w: 70, r: 8, done: true }] }] }
+    renderWorkout([{ ...entry(ROW, 'old', 40), target: { sets: 1, reps: 8, weight: 40 }, sets: [{ w: 40, r: 8, done: false }] }], { withHistory: [...history, rowInOld] })
     const settings = menuItem(openMenu(), 'Progression settings')
     act(() => settings.click())
     const save = [...renderTopSheet().querySelectorAll('button')].find(b => b.textContent.trim() === 'Save')
     act(() => save.click())
     const [row] = active().entries
-    expect(row.noProg).toBe(true)
-    expect(row.plan.kind).toBe('off')
-    expect(row.sets.map(set => set.w)).toEqual([40])
-  })
-
-  it('a deload routine’s exercise shows the marker but offers neither the switch nor an undo', () => {
-    renderWorkout([entry(ROW, 'deload', 40, { noProg: true })])
-    expect(marker().textContent).toContain('Not counted for progression')
-    expect(marker().querySelector('button')).toBeNull()
-    expect(menuItem(openMenu(), 'Don’t count for progression')).toBeUndefined()
+    expect(row.noProg).toBeUndefined()
+    expect(row.plan.kind).not.toBe('off')
+    expect(row.sets.map(set => set.w)).toEqual([75])
   })
 })

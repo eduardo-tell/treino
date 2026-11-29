@@ -133,6 +133,23 @@ function copiedEntry(entry, source) {
     cfg.setWeights = Array.from({ length: n }, (_, i) => loads[i] != null ? loads[i] : fill)
     cfg.sets = n
     cfg.weight = cfg.setWeights[n - 1] || 0
+    // Reps per set, the same way (history.js setRepsOf): a planned session copies the plan's own
+    // (stamped only when its sets differed, else every set asked for `reps`), anything else what
+    // each logged row did, with `reps` the last set's like `weight`. A double-progression range
+    // is every set's at once, so it keeps no list.
+    delete cfg.setReps
+    const range = positive(cfg.repsMin) != null && cfg.repsMin < cfg.reps
+    if (mode === 'reps' && !range) {
+      const plannedReps = planned && positive(planned.reps) != null
+      const listed = plannedReps
+        ? (Array.isArray(planned.setReps) ? planned.setReps.map(positive) : [])
+        : sourceRows.map(row => (isPerSide(cfg) ? perSideReps(row, cfg) : positive(row?.r)))
+      const known = listed.filter(r => r != null)
+      const base = positive(cfg.reps) ?? 10
+      const fillReps = plannedReps ? base : (known[known.length - 1] ?? base)
+      cfg.setReps = Array.from({ length: n }, (_, i) => listed[i] ?? fillReps)
+      if (!plannedReps) cfg.reps = cfg.setReps[n - 1]
+    }
   }
   return cfg
 }

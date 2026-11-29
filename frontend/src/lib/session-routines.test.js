@@ -126,6 +126,17 @@ describe('routineFromSession', () => {
     expect(rebuild(partialCfg).sets.every(set => set.sides == null)).toBe(true)
   })
 
+  it('copies each logged row\'s reps as its own set, beside its weight', () => {
+    const session = { entries: [entry('bench', { mode: 'reps', sets: 3, reps: 10, weight: 40 }, [
+      row({ phase: 'warmup', w: 20, r: 15 }),
+      row({ w: 40, r: 12 }), row({ w: 45, r: 10 }), row({ w: 50, r: 8 }),
+    ])] }
+    const cfg = routineFromSession(session).ex[0]
+    expect(cfg).toMatchObject({ sets: 3, reps: 8, setReps: [12, 10, 8], setWeights: [40, 45, 50], weight: 50 })
+    // Rebuilt, every set opens at its own reps again.
+    expect(rebuild(cfg).sets.map(s => [s.w, s.r])).toEqual([[40, 12], [45, 10], [50, 8]])
+  })
+
   it('rejects a saved session with no exercise setup', () => {
     expect(() => routineFromSession({ name: 'Empty', entries: [] })).toThrow('no exercises')
   })
@@ -198,6 +209,24 @@ describe('a routine saved from a planned session', () => {
     const saved = train(st, source)   // opened at last time's 8, not the plan's 5
     expect(work(saved.entries[0]).map(s => s.r)).toEqual([8, 8])
     expect(routineFromSession(saved, 'Copy', st.routines).ex[0].reps).toBe(5)
+  })
+
+  it('takes the plan\'s per-set reps, not the reps of the day, and keeps them moving together', () => {
+    const source = { id: 'F', name: 'Pyramid', ex: [{ id: BENCH, sets: 3, reps: 8, setReps: [12, 10, 8], setWeights: [40, 45, 50], weight: 50 }] }
+    const st = stateOf([source])
+    const saved = train(st, source, { r: 7 })
+    const copy = routineFromSession(saved, 'Copy', st.routines)
+    expect(copy.ex[0]).toMatchObject({ sets: 3, reps: 8, setReps: [12, 10, 8] })
+    // A plan whose sets all ask for the same reps copies a uniform list.
+    const flat = { id: 'G', name: 'Flat', ex: [{ id: BENCH, sets: 2, reps: 5, weight: 100 }] }
+    const st2 = stateOf([flat])
+    expect(routineFromSession(train(st2, flat, { r: 7 }), 'Copy', st2.routines).ex[0]).toMatchObject({ reps: 5, setReps: [5, 5] })
+  })
+
+  it('keeps no per-set list for a double-progression range', () => {
+    const source = { id: 'H', name: 'Range', prog: 'double', ex: [{ id: BENCH, sets: 2, reps: 12, repsMin: 8, weight: 60 }] }
+    const st = stateOf([source])
+    expect(routineFromSession(train(st, source, { r: 9 }), 'Copy', st.routines).ex[0]).not.toHaveProperty('setReps')
   })
 
   it('carries none of the session\'s own stamps into the plan', () => {

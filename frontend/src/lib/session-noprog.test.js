@@ -6,7 +6,6 @@ import { entryExcluded, lastEntryFor } from './history.js'
 // "Don't count for progression" for the whole workout (Discord, asierlama: an injury day).
 const entry = (id, extra = {}) => ({ id, target: { sets: 1, reps: 5, weight: 60 }, sets: [{ w: 60, r: 5, done: true }], ...extra })
 const session = entries => ({ id: 'a', d: '2026-09-24', start: 0, routineIds: ['main'], name: 'Main', entries })
-const deloadOwns = e => e.rid === 'deload'
 
 describe('setSessionNoProg', () => {
   it('on: every entry is kept out and the session says it is out as a whole', () => {
@@ -16,13 +15,13 @@ describe('setSessionNoProg', () => {
     expect(active.entries.map(e => e.noProg)).toEqual([true, true])
   })
 
-  it('off: every entry counts again, apart from the ones a deload routine keeps out', () => {
-    const active = session([entry('0025', { rid: 'main' }), entry('0027', { rid: 'deload', noProg: true })])
-    setSessionNoProg(active, true, deloadOwns)
-    setSessionNoProg(active, false, deloadOwns)
+  it('off: every entry counts again', () => {
+    const active = session([entry('0025', { rid: 'main' }), entry('0027', { rid: 'main', noProg: true })])
+    setSessionNoProg(active, true)
+    setSessionNoProg(active, false)
     expect(sessionNoProg(active)).toBe(false)
     expect('noProg' in active).toBe(false)
-    expect(active.entries.map(e => e.noProg)).toEqual([undefined, true])
+    expect(active.entries.map(e => e.noProg)).toEqual([undefined, undefined])
   })
 
   it('does nothing without a session', () => {

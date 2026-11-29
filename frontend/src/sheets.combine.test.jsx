@@ -24,7 +24,8 @@ beforeEach(() => {
   install([
     { id: 'strength', name: 'Strength', emoji: '🏋️', prog: 'off', ex: [{ id: ids[0], sets: 3, reps: 5, weight: 60 }] },
     { id: 'core', name: 'Core', emoji: '🧘', prog: 'off', ex: [{ id: ids[1], sets: 3, reps: 12, weight: 0 }, { id: ids[2], sets: 3, reps: 10, weight: 0 }] },
-    { id: 'rehab', name: 'Rehab', emoji: '🩹', excludeFromProgression: true, ex: [{ id: ids[1], sets: 2, reps: 15, weight: 5 }] },
+    // Saved by an older build with the removed "deload routine" switch on; the flag is ignored now.
+    { id: 'old', name: 'Old deload', emoji: '🩹', excludeFromProgression: true, ex: [{ id: ids[1], sets: 2, reps: 15, weight: 5 }] },
   ])
 })
 
@@ -55,10 +56,10 @@ describe('beginWorkout with a routine-id list', () => {
     expect(a.entries).toEqual([])
   })
 
-  it('carries a merged excluded routine’s per-entry noProg', () => {
-    act(() => beginWorkout(['strength', 'rehab'], null))
+  it('ignores a stale excludeFromProgression on a merged routine', () => {
+    act(() => beginWorkout(['strength', 'old'], null))
     const a = useStore.getState().S.active
-    expect(a.entries.find(e => e.rid === 'rehab').noProg).toBe(true)
+    expect(a.entries.find(e => e.rid === 'old').noProg).toBeUndefined()
     expect(a.entries.find(e => e.rid === 'strength').noProg).toBeUndefined()
   })
 

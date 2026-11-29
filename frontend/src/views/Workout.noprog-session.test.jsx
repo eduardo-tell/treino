@@ -25,7 +25,8 @@ const SQUAT = '0043'
 const routines = [
   { id: 'main', name: 'Main', ex: [{ id: BENCH, sets: 1, reps: 5, weight: 100 }, { id: ROW, sets: 1, reps: 8, weight: 60 }] },
   { id: 'legs', name: 'Legs', ex: [{ id: SQUAT, sets: 1, reps: 5, weight: 80 }] },
-  { id: 'deload', name: 'Deload', excludeFromProgression: true, ex: [{ id: ROW, sets: 1, reps: 8, weight: 40 }] },
+  // Saved by an older build with the removed "deload routine" switch on; the flag is ignored now.
+  { id: 'old', name: 'Old deload', excludeFromProgression: true, ex: [{ id: ROW, sets: 1, reps: 8, weight: 40 }] },
 ]
 const entry = (id, rid, w, extra = {}) => ({ id, rid, target: { sets: 1, reps: 5, weight: w }, sets: [{ w, r: 5, done: false }], ...extra })
 const HEADER_SUB = 'Every exercise in this workout'
@@ -129,16 +130,16 @@ describe('don’t count the whole workout for progression', () => {
     expect(markers()).toHaveLength(0)
   })
 
-  it('switched off, an exercise a deload routine keeps out stays out', () => {
-    renderWorkout([entry(BENCH, 'main', 100), entry(ROW, 'deload', 40, { noProg: true })])
+  it('switched off, every exercise counts again, one of a routine still carrying the removed deload flag included', () => {
+    renderWorkout([entry(BENCH, 'main', 100), entry(ROW, 'old', 40, { noProg: true })])
     tapHeaderItem()
     tapHeaderItem()
-    expect(active().entries.map(e => e.noProg)).toEqual([undefined, true])
+    expect(active().entries.map(e => e.noProg)).toEqual([undefined, undefined])
   })
 
-  it('is not offered when a deload routine already keeps every exercise out', () => {
-    renderWorkout([entry(ROW, 'deload', 40, { noProg: true })])
-    expect(headerItem()).toBeUndefined()
+  it('is offered even when every exercise is of a routine still carrying the removed deload flag', () => {
+    renderWorkout([entry(ROW, 'old', 40, { noProg: true })])
+    expect(headerItem()).toBeTruthy()
   })
 
   it('one card’s Undo counts that exercise again and the header no longer says the whole workout', () => {

@@ -8,11 +8,11 @@ import { hasCompletedWork, isSideSet } from './workout-model.js'
 // what was logged, so the key never reaches S.workouts — an unfinished row goes back to recording
 // its plan, exactly as it did before any of this.
 //
-// weightOrigin is the same kind of bookkeeping (#209): it marks a load typed by hand so a later
-// edit of an earlier set does not cascade over it. Once the session is over there is nothing left
-// to cascade, and every load in history is simply the one logged. Kept, it would ride into the
-// saved workout, the server copy and every backup as a field nothing reads — on the row and on
-// each side of a per-side row, where the side keeps its own.
+// weightOrigin is retired bookkeeping (#209): older builds marked a load typed by hand so a later
+// edit of an earlier set would not cascade over it. Editing a set no longer touches any other set,
+// so nothing writes the mark anymore, but a session started by an older build and still open in
+// storage can carry it. Kept, it would ride into the saved workout and every backup as a field
+// nothing reads — on the row and on each side of a per-side row, where the side kept its own.
 //
 // Rows that carry neither are passed through by reference, so an ordinary session is the shape
 // it always was.

@@ -2,7 +2,7 @@
 import { todayISO, isoOf, weekKey, weekStartOf, fmtNum } from './format.js'
 import { fmtSpeed } from './speed.js'
 import { isCardio, isAssisted, betterWeight, isBodyweightEq } from './exercises.js'
-import { phaseForSet, modeForSet, modeForEntry, isWarmupRow, normalizeMode, completedVolumeOf, hasCompletedWork, nextDropWeight, splitBurstReps, makeSideSet, isSideSet, syncSideAggregate, WEIGHT_ORIGIN_MANUAL, dropsOf, clustersOf } from './workout-model.js'
+import { phaseForSet, modeForSet, modeForEntry, isWarmupRow, normalizeMode, completedVolumeOf, hasCompletedWork, nextDropWeight, splitBurstReps, makeSideSet, isSideSet, syncSideAggregate, dropsOf, clustersOf } from './workout-model.js'
 const objectOf = value => value && typeof value === 'object' && !Array.isArray(value) ? value : {}
 // Completed-state-independent work rows whose authoritative mode matches the requested mode.
 const workRowsForMode = (entry = {}, mode = 'reps') => {
@@ -180,6 +180,28 @@ export function setWeightsOf(cfg) {
   const w = Math.max(0, Number(cfg && cfg.weight) || 0)
   return Array.from({ length: n }, () => w)
 }
+/**
+ * One rep target per planned set, in step with setWeightsOf (same count). An older slot with a
+ * single `reps` repeats it across its sets, and a list shorter than the sets (a set added by an
+ * older build, an imported plan) fills the rest from `reps`.
+ *
+ * `cfg.reps` stays the exercise's summary: the config sheet saves it as the LAST set's target, the
+ * same set `weight` mirrors. Progression anchors there — a policy that moves reps moves every set
+ * by the same amount (session-start.js) — and every reader that only knows one number (a plan
+ * file, the routine summary, double progression's range top) keeps reading a real target.
+ */
+export function setRepsOf(cfg) {
+  const n = setWeightsOf(cfg).length
+  const base = Math.max(0, Math.round(Number(cfg && cfg.reps)) || 0)
+  const listed = cfg && Array.isArray(cfg.setReps) ? cfg.setReps : []
+  return Array.from({ length: n }, (_, i) => i < listed.length ? Math.max(0, Math.round(Number(listed[i])) || 0) : base)
+}
+/** The per-set reps when they actually differ (a pyramid, a back-off set), else null. */
+export function variedSetReps(cfg) {
+  if (!cfg || !Array.isArray(cfg.setReps) || !cfg.setReps.length || modeOf(cfg) !== 'reps') return null
+  const reps = setRepsOf(cfg)
+  return reps.some(r => r !== reps[0]) ? reps : null
+}
 // A double-progression range is stored as its top (`reps`) and its bottom (`repsMin`), and
 // reads as the range it is: "8–12". Printing the top alone made "Reps from 10, up to 15" read
 // as "2 × 15" in the plan and then open at 10. `fmt` formats each bound (a per-side split).
@@ -192,6 +214,10 @@ export function setsRepsOf(cfg) {
   const n = cfg.sets || 1
   if (mode === 'cardio') return `${n} × ${cfg.min || 20} min`
   if (mode === 'time') return `${n} × ${fmtSec(cfg.sec || 45)}`
+  // Sets planned at different reps read as each one's own: "3 × 12/10/8". A range is shared by
+  // every set, so it never has a list of its own.
+  const varied = !hasRange(cfg) && variedSetReps(cfg)
+  if (varied) return `${varied.length} × ${varied.join('/')}`
   return `${n} × ${repsOf(cfg)}`
 }
 
@@ -273,11 +299,10 @@ export function unpairSuperset(items, idx) {
 /**
  * Is this completed entry excluded from progression / session read-back?
  *
- * "Excluded" moved from a whole-workout flag to a per-entry one (ENG-11): a rehab routine
- * combined with real work excludes only its own exercises. A legacy workout carries the
- * whole-workout flag and no per-entry field, so every one of its entries reads as excluded.
- * `noProg` is frozen onto the entry from its source routine's `excludeFromProgression` at
- * build time — editing the routine flag later never rewrites a saved session.
+ * "Excluded" moved from a whole-workout flag to a per-entry one (ENG-11): an exercise kept out
+ * by hand during a session excludes only itself. A legacy workout carries the whole-workout
+ * flag and no per-entry field, so every one of its entries reads as excluded. Sessions saved by
+ * an older build's deload routine carry `noProg` on their entries and still read as excluded.
  */
 export function entryExcluded(w, entry) {
   return w?.excludeFromProgression === true || entry?.noProg === true
@@ -324,9 +349,9 @@ function lastEntryIn(S, exId, rid) {
     const w = workouts[i]
     const en = entryIn(w, exId, rid)
     if (!en) continue
-    // A session that does not count — a planned deload, or a rehab block merged into a real
-    // session — is not "last time" for the next regular prescription: its reps and durations
-    // must not seed the rows any more than its weight seeds the progression.
+    // A session that does not count — kept out of progression by hand (an injury day), or by
+    // an older build's deload routine — is not "last time" for the next regular prescription:
+    // its reps and durations must not seed the rows any more than its weight seeds the progression.
     if (entryExcluded(w, en)) continue
     // Work sets only. Every caller asks the same question — "what did you actually lift last
     // time" — to seed the next session's rows, to size a freestyle config, and to print "Last
@@ -445,7 +470,8 @@ export function nextTrainingDay(S, iso) {
 }
 /**
  * Build the rows a planned exercise starts a session with. Each row takes its own weight from
- * `cfg.setWeights` when the plan lists one; a single `cfg.weight` is the older shape.
+ * `cfg.setWeights` when the plan lists one, and its own reps from `cfg.setReps` when the plan owns
+ * them (or there is no usable history); a single `cfg.weight` / `cfg.reps` is the older shape.
  * `cfg.warmupSets` is ignored — planned warm-ups are not part of a routine anymore.
  */
 export function buildSets(S, cfg, options = {}) {
@@ -458,17 +484,17 @@ export const MAX_PLANNED_WARMUPS = 5
 function buildWorkSets(S, cfg, options = {}) {
   const preferLast = !!options.preferLast
   const useTarget = !!options.useTarget
-  // `lastEntryFor` now skips any entry that does not count — a planned deload, or a rehab
-  // block merged into a real session (entryExcluded) — so the rows seed from the last
+  // `lastEntryFor` now skips any entry that does not count — one kept out of progression
+  // (entryExcluded) — so the rows seed from the last
   // *counting* session without this function pre-filtering the history itself. `options.rid`
   // is the routine the rows are for: its own last session of the exercise comes first (#216).
   const last = lastEntryFor(S, cfg.id, options.rid)
   const n = Math.max(1, cfg.sets || 1)
   const mode = modeOf(cfg)
   const sets = []
-  // A deload routine must use its own prescription instead of carrying regular-session values
-  // into the workout. Other planned sessions read the weight from history (and the reps too,
-  // unless the plan owns them — see planReps below).
+  // A plan with progression off opens at its own numbers instead of carrying last session's
+  // values into the workout. Other planned sessions read the weight from history (and the reps
+  // too, unless the plan owns them — see planReps below).
   const prevAt = i => (!useTarget && last ? (last.sets[i] || last.sets[last.sets.length - 1]) : null)
   // `options.planReps`: a planned session opens at the routine's own reps, and history only
   // decides the weight (Settings → "Planned sessions start from", lib/session-start.js). Without
@@ -496,6 +522,8 @@ function buildWorkSets(S, cfg, options = {}) {
     return sets
   }
   const conf = (S.exWeights || {})[cfg.id]
+  // Each row asks for its own planned reps (cfg.setReps, see setRepsOf): a pyramid opens as one.
+  const plannedReps = setRepsOf(cfg)
   for (let i = 0; i < n; i++) {
     const prev = prevAt(i)
     const usable = prev && prev.r > 0 ? prev : null
@@ -503,14 +531,15 @@ function buildWorkSets(S, cfg, options = {}) {
     // never has). The confirmed working weight is keyed by exercise alone, so it is only the
     // fallback once there is no session to read: taken first, it handed a light day the heavy
     // day's number (#216). A progression policy overwrites this anyway (applyPrescription).
-    // A deload uses the routine's target weight; a routine that never set one (weight 0) falls
+    // Progression off uses the routine's target weight; a routine that never set one (weight 0) falls
     // back to the last regular load rather than prescribing an empty bar.
     const lastRegular = last ? (last.sets[i] || last.sets[last.sets.length - 1]) : null
     const plannedW = setWeightsOf(cfg)[i] ?? (cfg.weight || 0)
     const w = useTarget
       ? (plannedW > 0 ? plannedW : (lastRegular && lastRegular.r > 0 ? lastRegular.w : plannedW))
       : usable ? usable.w : (conf && conf.w > 0 ? conf.w : plannedW)
-    const row = { w, r: planReps || !usable ? cfg.reps : usable.r, done: false }
+    const plannedR = plannedReps[i] > 0 ? plannedReps[i] : cfg.reps
+    const row = { w, r: planReps || !usable ? plannedR : usable.r, done: false }
     // A unilateral exercise logs each side on its own (issue #60): the row splits into L/R,
     // each seeded with half the total reps at the same weight. When "last time" was itself a
     // per-side set, carry its two sides over so an asymmetry you logged persists — both sides'
@@ -705,48 +734,6 @@ export function moveSupersetUnit(items, index, direction) {
   return reordered.flat().map(i => items[i])
 }
 export function unitOf(units, idx) { return units.find(u => u.includes(idx)) || [idx] }
-
-/**
- * Cascade an explicit load edit through later inherited rows in the same phase.
- *
- * Missing `weightOrigin` is inherited for compatibility with existing sessions. A row or side
- * marked `manual` is an explicit exception, so it stays put even when it is heavier or lighter.
- * `side` narrows a per-side edit to one limb; without it both limbs are eligible independently.
- * Completed rows (and completed limbs) never get rewritten. Clearing an inherited load removes
- * its `w` key just like a direct edit.
- */
-export function cascadeWeight(rows, from, value, side) {
-  const source = rows[from]
-  if (!source) return rows.slice()
-  const warm = isWarmupRow(source)
-  const sides = isSideSet(source) ? (side ? [side] : ['L', 'R']) : null
-  const next = rows.slice()
-  const setWeight = row => {
-    const out = { ...row }
-    if (value == null) delete out.w
-    else out.w = value
-    return out
-  }
-  const setSideWeight = (row, key) => {
-    const current = row.sides?.[key]
-    if (!current || current.done === true || current.weightOrigin === WEIGHT_ORIGIN_MANUAL) return row
-    const nextSide = setWeight(current)
-    return syncSideAggregate({ ...row, sides: { ...row.sides, [key]: nextSide } })
-  }
-  for (let j = from + 1; j < next.length; j++) {
-    const row = next[j]
-    if (isWarmupRow(row) !== warm) continue
-    if (sides) {
-      if (!isSideSet(row)) continue
-      let out = row
-      for (const key of sides) out = setSideWeight(out, key)
-      next[j] = out
-    } else if (!isSideSet(row) && !row.done && row.weightOrigin !== WEIGHT_ORIGIN_MANUAL) {
-      next[j] = setWeight(row)
-    }
-  }
-  return next
-}
 
 /**
  * Insert a warm-up row at the end of the warm-up block, ramping toward the working weight.

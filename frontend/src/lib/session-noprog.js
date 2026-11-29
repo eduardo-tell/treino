@@ -17,12 +17,10 @@ const list = v => (Array.isArray(v) ? v : [])
 export const sessionNoProg = active => active?.noProg === true
 
 /**
- * Keeps the whole session out of progression, or puts it back. Off counts every entry again
- * except the ones a deload or rehab routine keeps out (`routineOwns(entry)`): that is the
- * routine's setting, which its entries show with no switch of their own, the same rule as the
- * exercise menu. Mutates `active`, for use inside a store update.
+ * Keeps the whole session out of progression, or puts it back. Off counts every entry again.
+ * Mutates `active`, for use inside a store update.
  */
-export function setSessionNoProg(active, on, routineOwns = () => false) {
+export function setSessionNoProg(active, on) {
   if (!active) return
   if (on) {
     active.noProg = true
@@ -30,7 +28,7 @@ export function setSessionNoProg(active, on, routineOwns = () => false) {
     return
   }
   delete active.noProg
-  for (const entry of list(active.entries)) if (entry && !routineOwns(entry)) delete entry.noProg
+  for (const entry of list(active.entries)) if (entry) delete entry.noProg
 }
 
 /**

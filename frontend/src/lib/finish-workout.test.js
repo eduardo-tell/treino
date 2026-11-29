@@ -1,8 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { buildCompletedWorkout } from './finish-workout.js'
-import { cascadeWeight } from './history.js'
 import { buildSessionEntries } from './session-start.js'
-import { makeSideSet, setSideField, toggleSide, WEIGHT_ORIGIN_MANUAL } from './workout-model.js'
+import { makeSideSet, setSideField, toggleSide } from './workout-model.js'
 
 describe('completed workout boundary', () => {
   it('builds the same legacy-shaped record doFinishWorkout stores and keeps it visible', () => {
@@ -43,20 +42,19 @@ describe('completed workout boundary', () => {
     expect(JSON.stringify(sets)).not.toContain('planSec')
   })
 
-  // weightOrigin marks a load typed by hand during the session so a later edit of an earlier set
-  // does not cascade over it (#209). History has nothing left to cascade: the saved rows carry
+  // weightOrigin is a mark older builds put on a load typed by hand, so a later edit of an earlier
+  // set would not cascade over it (#209). Sets are edited one by one now and nothing writes it,
+  // but a session an older build started can still be open in storage: the saved rows carry
   // only the loads, and the plan the session was built from (`planned`) is kept as it was.
-  it('never stores weightOrigin, on a row or on either side, and keeps the plan stamps', () => {
+  it('never stores a leftover weightOrigin, on a row or on either side, and keeps the plan stamps', () => {
     const planned = { sets: 3, reps: 5, weight: 100 }
-    let rows = [{ w: 100, r: 5, done: true }, { w: 100, r: 5, done: false }, { w: 100, r: 5, done: false }]
-    rows[2] = { ...rows[2], w: 95, weightOrigin: WEIGHT_ORIGIN_MANUAL }
-    rows[1] = { ...rows[1], w: 105, weightOrigin: WEIGHT_ORIGIN_MANUAL }
-    rows = cascadeWeight(rows, 1, 105)
-    expect(rows[2]).toMatchObject({ w: 95, weightOrigin: WEIGHT_ORIGIN_MANUAL })   // a manual row stays put
-    rows = rows.map(row => ({ ...row, done: true }))
-    let side = setSideField(makeSideSet({ w: 20, r: 16 }), 'L', 'w', 22.5)
-    side.sides.L.weightOrigin = WEIGHT_ORIGIN_MANUAL
-    side = toggleSide(toggleSide(side, 'L'), 'R')
+    const rows = [
+      { w: 100, r: 5, done: true },
+      { w: 105, r: 5, done: true, weightOrigin: 'manual' },
+      { w: 95, r: 5, done: true, weightOrigin: 'manual' },
+    ]
+    let side = toggleSide(toggleSide(setSideField(makeSideSet({ w: 20, r: 16 }), 'L', 'w', 22.5), 'L'), 'R')
+    side = { ...side, sides: { ...side.sides, L: { ...side.sides.L, weightOrigin: 'manual' } } }
 
     const active = {
       id: 'a', d: '2026-09-18', start: 1000, routineIds: ['r'],
@@ -70,8 +68,8 @@ describe('completed workout boundary', () => {
     expect(saved.entries[0].sets.map(s => s.w)).toEqual([100, 105, 95])
     expect(saved.entries[0].planned).toEqual(planned)
     expect(saved.entries[1].sets[0].sides).toMatchObject({ L: { w: 22.5, done: true }, R: { w: 20, done: true } })
-    // The live rows keep their marks until the session is over.
-    expect(active.entries[0].sets[2].weightOrigin).toBe(WEIGHT_ORIGIN_MANUAL)
+    // The live rows are not touched; only the saved copy leaves the mark behind.
+    expect(active.entries[0].sets[2].weightOrigin).toBe('manual')
 
     // The next session of the plan reads the loads back and carries no mark of its own.
     const st = { unit: 'kg', exWeights: {}, routines: [{ id: 'r', ex: [{ id: '0025', ...planned }] }], workouts: [saved] }
@@ -165,10 +163,10 @@ describe('completed workout boundary', () => {
     const mk = entries => ({ id: 'w', d: '2026-08-08', start: 1, routineIds: ['x'], entries })
     const done = extra => ({ id: '0025', sets: [{ done: true, w: 30, r: 8 }], target: { sets: 1, reps: 8 }, ...extra })
 
-    // rehab-only combined session → present
+    // every entry kept out → present
     expect(buildCompletedWorkout(mk([done({ noProg: true }), done({ id: '0031', noProg: true })])))
       .toHaveProperty('excludeFromProgression', true)
-    // rehab + strength → absent
+    // one kept out, one counting → absent
     expect(buildCompletedWorkout(mk([done({ noProg: true }), done({ id: '0031' })])))
       .not.toHaveProperty('excludeFromProgression')
     // all-normal → absent

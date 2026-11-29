@@ -4,7 +4,7 @@ import {
   setType, isDropSet, isRestPauseSet, dropsOf, clustersOf, extraVolumeOf,
   addDrop, addCluster, removeDropAt, removeClusterAt, setDropAt, setClusterAt,
   nextDropWeight, nextBurstReps, splitBurstReps,
-  isSideSet, makeSideSet, syncSideAggregate, setSideField, toggleSide, WEIGHT_ORIGIN_MANUAL,
+  isSideSet, makeSideSet, syncSideAggregate, setSideField, toggleSide,
   addSideDrop, removeSideDropAt, setSideDropAt, addSideCluster, removeSideClusterAt, setSideClusterAt,
 } from './workout-model.js'
 
@@ -17,14 +17,22 @@ describe('phaseForSet / isWarmupRow', () => {
   })
 })
 
-describe('per-side load provenance', () => {
-  it('survives aggregate resync when the other side changes', () => {
+describe('per-side edits', () => {
+  // Each side is edited on its own: one limb's weight or reps never moves the other's.
+  it('changes only the edited side, keeping the other side as it was', () => {
     const row = makeSideSet({ w: 20, r: 16 })
-    row.sides.R.weightOrigin = WEIGHT_ORIGIN_MANUAL
+    const next = setSideField(setSideField(row, 'L', 'w', 15), 'L', 'r', 6)
+    expect(next.sides.L).toMatchObject({ w: 15, r: 6 })
+    expect(next.sides.R).toMatchObject({ w: 20, r: 8 })
+  })
+  // Older builds marked a hand-typed side (weightOrigin) to shield it from a weight cascade that
+  // no longer exists; a resync lets the leftover mark go.
+  it('drops a leftover weightOrigin mark on resync', () => {
+    const row = makeSideSet({ w: 20, r: 16 })
+    row.sides.R.weightOrigin = 'manual'
     const next = setSideField(row, 'L', 'w', 15)
-    expect(next.sides.L.w).toBe(15)
     expect(next.sides.R.w).toBe(20)
-    expect(next.sides.R.weightOrigin).toBe(WEIGHT_ORIGIN_MANUAL)
+    expect(next.sides.R).not.toHaveProperty('weightOrigin')
   })
 })
 

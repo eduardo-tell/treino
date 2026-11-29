@@ -177,6 +177,9 @@ function loadState() {
       const saved = JSON.parse(raw)
       const s = Object.assign(clone(DEF), saved)
       s.lang = 'pt-BR'
+      // The "deload routine" switch is gone, and nothing reads its flag any more. A routine saved
+      // with it on drops it here, so no copy keeps a setting that no screen shows.
+      if (Array.isArray(s.routines)) for (const r of s.routines) if (r) delete r.excludeFromProgression
       return s
     }
   } catch (e) { /* ignore */ }

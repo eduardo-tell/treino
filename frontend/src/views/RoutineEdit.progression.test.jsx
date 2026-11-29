@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
-// Issue #294: "Progression" (with its "No automatic progression" choice) and the switch below it
-// read like two settings for the same thing. They are not, and the screen now says how.
+// The routine's progression section: the chosen policy, and a note under it saying what it does.
+// The "deload routine" switch that once sat below it is gone.
 import React, { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
@@ -45,13 +45,12 @@ afterEach(() => {
   container = null
 })
 
-describe('routine progression wording (#294)', () => {
-  it('names the switch for what it is: a deload routine, whose workouts do not count', () => {
+describe('routine progression wording', () => {
+  it('offers no deload routine switch', () => {
     renderRoutine({})
+    expect(rowTitled('Deload routine')).toBeUndefined()
     expect(rowTitled('Exclude from automatic progression')).toBeUndefined()
-    const row = rowTitled('Deload routine')
-    expect(row).toBeTruthy()
-    expect(row.querySelector('.lrow-s').textContent).toBe('Its workouts do not count toward progression. They still show in history and statistics.')
+    expect(container.querySelector('[role="switch"]')).toBeNull()
   })
 
   it('says under the section what the chosen progression does, "no automatic progression" included', () => {
@@ -63,16 +62,9 @@ describe('routine progression wording (#294)', () => {
     expect(note().startsWith(POLICY_DESC.linear)).toBe(true)
   })
 
-  it('once it is a deload routine, says the progression choice does not apply to it', () => {
-    renderRoutine({ excludeFromProgression: true })
-    expect(note()).toBe('A deload routine opens at the numbers set here, so the progression above does not apply to it. The next regular target continues from the last included workout.')
-  })
-
-  it('the switch still writes the same routine flag the session builder reads', () => {
-    renderRoutine({})
-    act(() => rowTitled('Deload routine').querySelector('[role="switch"]').click())
-    expect(useStore.getState().S.routines[0].excludeFromProgression).toBe(true)
-    act(() => rowTitled('Deload routine').querySelector('[role="switch"]').click())
-    expect(useStore.getState().S.routines[0].excludeFromProgression).toBeUndefined()
+  it('ignores a stale excludeFromProgression saved by an older build', () => {
+    renderRoutine({ prog: 'off', excludeFromProgression: true })
+    expect(rowTitled('Deload routine')).toBeUndefined()
+    expect(note()).toBe(POLICY_DESC.off + ' Applies to every exercise in this routine that does not set its own rule.')
   })
 })

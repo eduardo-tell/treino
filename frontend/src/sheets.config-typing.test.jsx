@@ -121,18 +121,93 @@ describe('exercise settings: one weight per set', () => {
     expect(rows[0].querySelectorAll('input.num')).toHaveLength(2)
     act(() => type(rows[0].querySelector('.stp.w input.num'), '50'))
     act(() => type(rows[0].querySelector('.stp.r input.num'), '12'))
-    expect(rows[1].querySelector('.stp.r input.num').value).toBe('12')
+    // Each set's reps are its own: the second row keeps its 8.
+    expect(rows[1].querySelector('.stp.r input.num').value).toBe('8')
     act(() => rows[0].querySelector('[role="checkbox"]').click())
     expect(rows[0].classList.contains('done')).toBe(true)
     act(() => save(host))
     const saved = onSave.mock.calls[0][0]
     expect(saved.setWeights).toEqual([50, 40])
-    expect(saved.reps).toBe(12)
+    expect(saved.setReps).toEqual([12, 8])
+    expect(saved.reps).toBe(8)   // the last set's, like `weight`
     expect(saved.weight).toBe(40)
     expect(saved.sets).toBe(2)
     expect(saved.bodyweight).toBeUndefined()
     expect(saved.side).toBeUndefined()
     expect(saved.warmupSets).toBeUndefined()
     expect(saved.repsMax).toBeUndefined()
+  })
+})
+
+// The bug report: editing one set's weight or reps changed the sets after it. In the plan each
+// row is its own set, for reps as much as for weight.
+describe('exercise settings: one set edited on its own', () => {
+  beforeEach(() => {
+    globalThis.IS_REACT_ACT_ENVIRONMENT = true
+    useUI.setState({ sheets: [] })
+    useStore.setState(s => ({ S: { ...s.S, unit: 'kg' } }))
+    document.body.innerHTML = ''
+  })
+  afterEach(() => { act(() => { mounted.splice(0).forEach(root => root.unmount()) }) })
+  const setRows = host => [...host.querySelectorAll('.plan-set-table .setrow')]
+  const repsOf = host => setRows(host).map(r => r.querySelector('.stp.r input.num')?.value)
+  const weightsOf = host => setRows(host).map(r => r.querySelector('.stp.w input.num').value)
+  const button = (host, label) => [...host.querySelectorAll('button')].find(b => b.textContent.trim() === label)
+
+  it('changes only set 1 when its reps are typed or stepped, and saves the reps of every set', () => {
+    const { host, onSave } = renderConfig({ sets: 3, reps: 10, weight: 40 })
+    expect(repsOf(host)).toEqual(['10', '10', '10'])
+    act(() => type(setRows(host)[0].querySelector('.stp.r input.num'), '12'))
+    expect(repsOf(host)).toEqual(['12', '10', '10'])
+    act(() => setRows(host)[1].querySelector('.stp.r button[aria-label="Decrease"]').click())
+    expect(repsOf(host)).toEqual(['12', '9', '10'])
+    expect(weightsOf(host)).toEqual(['40', '40', '40'])
+    act(() => save(host))
+    expect(onSave.mock.calls[0][0]).toMatchObject({ sets: 3, reps: 10, setReps: [12, 9, 10], setWeights: [40, 40, 40] })
+  })
+
+  it('changes only set 1 when its weight is typed or stepped', () => {
+    const { host, onSave } = renderConfig({ sets: 3, reps: 10, weight: 40 })
+    act(() => type(setRows(host)[0].querySelector('.stp.w input.num'), '50'))
+    act(() => setRows(host)[0].querySelector('.stp.w button[aria-label="Increase"]').click())
+    expect(weightsOf(host)).toEqual(['52.5', '40', '40'])
+    expect(repsOf(host)).toEqual(['10', '10', '10'])
+    act(() => save(host))
+    expect(onSave.mock.calls[0][0]).toMatchObject({ setWeights: [52.5, 40, 40], setReps: [10, 10, 10] })
+  })
+
+  it('opens a saved pyramid at each set\'s reps, and keeps the lists in step when sets are added or removed', () => {
+    const { host, onSave } = renderConfig({ sets: 3, reps: 8, setReps: [12, 10, 8], setWeights: [40, 45, 50], weight: 50 })
+    expect(repsOf(host)).toEqual(['12', '10', '8'])
+    act(() => button(host, 'Add set').click())
+    expect(repsOf(host)).toEqual(['12', '10', '8', '8'])
+    expect(weightsOf(host)).toEqual(['40', '45', '50', '50'])
+    act(() => setRows(host)[1].querySelector('button.n').click())   // removes set 2
+    expect(repsOf(host)).toEqual(['12', '8', '8'])
+    expect(weightsOf(host)).toEqual(['40', '50', '50'])
+    act(() => save(host))
+    expect(onSave.mock.calls[0][0]).toMatchObject({ sets: 3, reps: 8, setReps: [12, 8, 8], setWeights: [40, 50, 50] })
+  })
+
+  it('shows a double-progression range on every row and saves no per-set list', () => {
+    const { host, onSave } = renderConfig({ sets: 2, reps: 12, repsMin: 8, setReps: [12, 9], prog: 'double' })
+    expect(setRows(host).map(r => r.querySelector('.stp.r').textContent)).toEqual(['8–12', '8–12'])
+    expect(setRows(host)[0].querySelector('.stp.r input')).toBeNull()
+    act(() => save(host))
+    const saved = onSave.mock.calls[0][0]
+    expect(saved).toMatchObject({ reps: 12, repsMin: 8 })
+    expect(saved.setReps).toBeUndefined()
+  })
+
+  it('keeps a double-progression range when a set is removed, whatever per-set list is left over', () => {
+    // A pyramid saved under linear, its routine since moved to double progression: the stale
+    // list must not hand the range a new top when a set goes.
+    const { host, onSave } = renderConfig({ sets: 3, reps: 12, repsMin: 8, setReps: [12, 10, 8], prog: 'double' })
+    act(() => setRows(host)[2].querySelector('button.n').click())   // removes set 3
+    expect(setRows(host).map(r => r.querySelector('.stp.r').textContent)).toEqual(['8–12', '8–12'])
+    act(() => save(host))
+    const saved = onSave.mock.calls[0][0]
+    expect(saved).toMatchObject({ sets: 2, reps: 12, repsMin: 8 })
+    expect(saved.setReps).toBeUndefined()
   })
 })
